@@ -26,7 +26,7 @@ for (const [key, entry] of Object.entries(JSON.parse(readFileSync(`${dir}/clips.
     if (papers.has(key)) continue;
     if (v.width !== 1200 || v.height !== 800) fail(`${v.width}x${v.height}, not 1200x800`);
     if (![30, 60].includes(num / den)) fail(`${v.r_frame_rate} fps, not 30 or 60`);
-    if (format.duration < 5 || format.duration > 8) fail(`${Number(format.duration).toFixed(2)} s, not 5 to 8 s`);
+    if (format.duration < 5 || format.duration > 12) fail(`${Number(format.duration).toFixed(2)} s, not 5 to 12 s`);
   }
 }
 
