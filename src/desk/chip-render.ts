@@ -187,11 +187,14 @@ const BROWN = vec3f(0.42, 0.21, 0.06); const OLIVE = vec3f(0.36, 0.37, 0.20);
   let q = l / b.z.z + b.z.w;
   let hn = smoothstep(0.0, 1.0, clamp((v.z - b.z.x) / max(b.z.y - b.z.x, 1.0), 0.0, 1.0)); // 0 down on the desk, 1 its highest
   // Color: a mottled gold, browned along its rim (most where the rim curls up), an olive stain where the
-  // slime has been.
+  // slime has been, darker where it has eaten.
   var alb = mix(GOLD0, GOLD1, clamp(u.l0.x + (b.s1.w - 0.5) * 0.3, 0.0, 1.0)) * (0.9 + 0.12 * vnoise(q * 0.12) + 0.08 * vnoise(q * 0.6));
   let crisp = (1.0 - smoothstep(0.2, (1.5 + 2.0 * vnoise(q * 0.7)) * (1.0 + 2.0 * hn), sd.rim)) * (0.5 + 0.5 * vnoise(q * 1.7 + 4.0)) * u.l0.y;
   alb = mix(alb, BROWN, clamp(crisp, 0.0, 1.0) * 0.7);
   alb = mix(alb, OLIVE, clamp(sd.stain * u.l1.z * (1.0 - smoothstep(0.0, 4.0, sd.eat)) * 1.5, 0.0, 0.8));
+  // Where it was eaten, the slime has soaked it: a darker band along the bite (none on an uneaten chip, whose eat is 3 cells).
+  let wet = 1.0 - smoothstep(0.0, min(5.0 + 2.0 * vnoise(q * 0.6 + 7.0), 3.0 * b.z.z), sd.eat);
+  alb = mix(alb, alb * vec3f(0.62, 0.55, 0.38), wet * 0.8);
   // Light from the top of the page, as on the paper: the slopes that face it bright, the ones that turn away dim; its
   // crests catch more of the room's light than its troughs, and a broad sheen where it faces the light.
   let L = normalize(vec3f(u.l2.xy, 0.8)); let H = normalize(L + vec3f(0.0, 0.0, 1.0));
