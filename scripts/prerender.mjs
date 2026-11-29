@@ -5,7 +5,6 @@ import { pathToFileURL } from 'node:url';
 const ssrDir = 'dist-ssr';
 const { pages, redirects, render, renderHead, llmsText, urlOf } = await import(pathToFileURL(`${ssrDir}/entry-server.js`).href);
 const template = readFileSync('dist/index.html', 'utf8');
-const site = 'https://clarkipeng.github.io';
 
 for (const { path } of pages) {
   const html = template
@@ -14,11 +13,12 @@ for (const { path } of pages) {
   writeFileSync(path === '/' ? 'dist/index.html' : `dist${path}.html`, html);
 }
 
-// Old addresses: a tiny page that replaces itself with the new one before anything loads (crawlers get the canonical).
+// Old addresses: a tiny page that replaces itself with the new one before anything loads. Google reads an instant
+// meta refresh as a permanent redirect; a noindex beside it would be a second, conflicting signal.
 for (const { path, to } of redirects) {
   writeFileSync(`dist${path}.html`, `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Clark Peng</title>
-<meta name="robots" content="noindex"><link rel="canonical" href="${urlOf(to)}">
+<link rel="canonical" href="${urlOf(pages.find((page) => page.path === to)?.canonical ?? to)}">
 <meta http-equiv="refresh" content="0; url=${to}">
 <script>location.replace(${JSON.stringify(to)} + location.search);</script>
 </head><body><a href="${to}">Clark Peng</a></body></html>
