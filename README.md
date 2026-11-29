@@ -13,10 +13,8 @@ Open [http://localhost:5173](http://localhost:5173) to view it in the browser.
 
 ## Deployment
 
-This site is set up to deploy via **GitHub Actions** to GitHub Pages.
-Pushing to the `main` branch will trigger the build and deployment workflow defined in `.github/workflows/deploy-portfolio.yml`.
-
-Ensure your repository Settings > Pages > Source is set to **GitHub Actions**.
+Pushing to `main` deploys to GitHub Pages; AGENTS.md has the details.
+Repository Settings > Pages > Source must be **GitHub Actions**.
 
 ## Project Structure
 

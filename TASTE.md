@@ -4,7 +4,7 @@ Read `~/.agentworld/lab/taste.md` first; this file refines it for this repo.
 
 ## Voice
 
-- Show personality, not a list of facts: enthusiastic, casual and human, with no emoji and nothing oversold ("just say I co-run ACM AI"). The PI's own words (FACTS.md, "Interests") set the voice.
+- Show personality, not a list of facts: enthusiastic, casual and human, with no emoji and nothing oversold ("just say I co-run ACM AI"). The PI's own words (the "Interests" line in FACTS.md) set the voice.
 - Say what a thing is and what it did, never its ingredient list ("with BVHs, Verlet sphere physics, and a custom shader"), buzzwords (agent counts, GPU models, "H100"), parenthetical asides ("30B MoE (3B active)") or consulting-speak ("like-for-like workload", "end-to-end throughput"). Name models by their real shorthand ("Qwen3.5-VL-30B"); venues and awards go in their own clause.
 - No redundancy at any scale: nothing already visible on the page, and nothing a heading already says (under a "UCLA ACM AI" heading the bullet says "Run ACM AI's...").
 - No self-evaluation ("strong research footprint", "novel", "award-winning"): let facts establish it, with plain verbs (built, developed, ran - not discovered).
