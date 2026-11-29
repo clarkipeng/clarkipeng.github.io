@@ -2,6 +2,7 @@ import { aboutParagraphs, experience, leadership, portfolioProjects, publication
 
 type PageMeta = {
   path: string;
+  canonical?: string; // a page whose prerendered HTML is another page's names that page as the one to index
   title: string;
   description: string;
 };
@@ -9,6 +10,7 @@ type PageMeta = {
 const site = siteConfig.website;
 const personId = `${site}/#person`;
 const absolute = (href: string) => (href.startsWith('/') ? `${site}${href}` : href);
+export const urlOf = (path: string) => (path === '/' ? site : `${site}${path}`);
 
 export const pages: PageMeta[] = [
   {
@@ -18,6 +20,7 @@ export const pages: PageMeta[] = [
   },
   {
     path: '/publications',
+    canonical: '/', // the same desk markup as /, turned to its research page
     title: 'Papers | Clark Peng',
     description: 'Papers by Clark Peng, including VideoPhy-2 at ICLR 2026 and DialectGen at the NeurIPS 2025 ResponsibleFM workshop.',
   },
@@ -29,9 +32,12 @@ export const pages: PageMeta[] = [
 ];
 
 // Old addresses that now live on the desk; GitHub Pages serves each a static page that sends it there at once.
+// The portfolio-N pages are the old Jekyll site's 4D Suika and VideoPhy-2 pages, which Google still lists.
 export const redirects = [
   { path: '/portfolio', to: '/' },
   { path: '/desk', to: '/' },
+  { path: '/portfolio/portfolio-1', to: '/' },
+  { path: '/portfolio/portfolio-2', to: '/publications' },
 ];
 
 // Each page loads one font stylesheet; two Inter sheets would fight over the same faces. The site's is the default in
@@ -52,7 +58,10 @@ const person = {
   image: absolute(siteConfig.avatarUrl),
   jobTitle: 'Computer science student',
   description: pages[0].description,
-  affiliation: { '@type': 'CollegeOrUniversity', name: 'University of California, Los Angeles', url: 'https://www.ucla.edu' },
+  affiliation: [
+    { '@type': 'CollegeOrUniversity', name: 'University of California, Los Angeles', url: 'https://www.ucla.edu' },
+    { '@type': 'Organization', name: 'Catapult', url: 'https://playcatapult.io' },
+  ],
   sameAs: socialLinks.map((link) => link.href),
 };
 
@@ -65,15 +74,15 @@ const scholarlyArticles = publications.map((pub) => ({
   author: pub.authors.split(', ').map((name) => (name === siteConfig.name ? { '@id': personId } : { '@type': 'Person', name })),
 }));
 
-const structuredData = (path: string) => {
+const structuredData = (path: string, modified: string) => {
   const meta = pageMeta(path);
   const graph: object[] = [
     { '@type': 'WebSite', '@id': `${site}/#website`, url: site, name: siteConfig.name, publisher: { '@id': personId } },
     person,
   ];
 
-  if (path === '/') graph.push({ '@type': 'ProfilePage', url: site, name: meta.title, dateModified: new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' }), mainEntity: { '@id': personId } });
-  if (path === '/publications') graph.push(...scholarlyArticles);
+  if (path === '/') graph.push({ '@type': 'ProfilePage', url: site, name: meta.title, dateModified: modified, mainEntity: { '@id': personId } });
+  if (path === '/' || path === '/publications') graph.push(...scholarlyArticles);
 
   return { '@context': 'https://schema.org', '@graph': graph };
 };
@@ -81,12 +90,13 @@ const structuredData = (path: string) => {
 const escapeHtml = (value: string) =>
   value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-export const renderHead = (path: string) => {
+// modified: the date of the last commit to the site's source (scripts/prerender.mjs).
+export const renderHead = (path: string, modified: string) => {
   const meta = pageMeta(path);
-  const url = path === '/' ? site : `${site}${path}`;
+  const url = urlOf(meta.canonical ?? path);
   const title = escapeHtml(meta.title);
   const description = escapeHtml(meta.description);
-  const json = JSON.stringify(structuredData(path)).replace(/</g, '\\u003c');
+  const json = JSON.stringify(structuredData(path, modified)).replace(/</g, '\\u003c');
 
   return `<title>${title}</title>
     <meta name="description" content="${description}" />
