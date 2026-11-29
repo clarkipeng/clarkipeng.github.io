@@ -71,14 +71,14 @@ const scholarlyArticles = publications.map((pub) => ({
   author: pub.authors.split(', ').map((name) => (name === siteConfig.name ? { '@id': personId } : { '@type': 'Person', name })),
 }));
 
-const structuredData = (path: string) => {
+const structuredData = (path: string, modified: string) => {
   const meta = pageMeta(path);
   const graph: object[] = [
     { '@type': 'WebSite', '@id': `${site}/#website`, url: site, name: siteConfig.name, publisher: { '@id': personId } },
     person,
   ];
 
-  if (path === '/') graph.push({ '@type': 'ProfilePage', url: site, name: meta.title, dateModified: new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' }), mainEntity: { '@id': personId } });
+  if (path === '/') graph.push({ '@type': 'ProfilePage', url: site, name: meta.title, dateModified: modified, mainEntity: { '@id': personId } });
   if (path === '/' || path === '/publications') graph.push(...scholarlyArticles);
 
   return { '@context': 'https://schema.org', '@graph': graph };
@@ -87,12 +87,13 @@ const structuredData = (path: string) => {
 const escapeHtml = (value: string) =>
   value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-export const renderHead = (path: string) => {
+// modified: the date of the last commit to the site's source (scripts/prerender.mjs).
+export const renderHead = (path: string, modified: string) => {
   const meta = pageMeta(path);
   const url = urlOf(meta.canonical ?? path);
   const title = escapeHtml(meta.title);
   const description = escapeHtml(meta.description);
-  const json = JSON.stringify(structuredData(path)).replace(/</g, '\\u003c');
+  const json = JSON.stringify(structuredData(path, modified)).replace(/</g, '\\u003c');
 
   return `<title>${title}</title>
     <meta name="description" content="${description}" />

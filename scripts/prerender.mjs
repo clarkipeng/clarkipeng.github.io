@@ -1,4 +1,5 @@
 // Writes static HTML for each public route so crawlers that do not run JavaScript see real content.
+import { execSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -6,10 +7,13 @@ import { pathToFileURL } from 'node:url';
 const ssrDir = 'dist-ssr';
 const { pages, redirects, render, renderHead, llmsText, urlOf } = await import(pathToFileURL(`${ssrDir}/entry-server.js`).href);
 const template = readFileSync('dist/index.html', 'utf8');
+// The last change to what the site serves (not a build date, which moves on every deploy): sitemap lastmod and the
+// profile's dateModified. CI checks out full history so this isn't just the head commit.
+const modified = execSync('git log -1 --format=%cs -- src public index.html', { encoding: 'utf8' }).trim();
 
 for (const { path } of pages) {
   const html = template
-    .replace(/<!--seo-->[\s\S]*?<!--\/seo-->/, renderHead(path))
+    .replace(/<!--seo-->[\s\S]*?<!--\/seo-->/, renderHead(path, modified))
     .replace('<div id="root"></div>', `<div id="root">${render(path)}</div>`);
   writeFileSync(path === '/' ? 'dist/index.html' : `dist${path}.html`, html);
 }
@@ -32,7 +36,7 @@ for (const { path, to } of redirects) {
   }
 }
 
-const urls = pages.filter((page) => !page.canonical).map(({ path }) => `  <url><loc>${urlOf(path)}</loc></url>`).join('\n');
+const urls = pages.filter((page) => !page.canonical).map(({ path }) => `  <url><loc>${urlOf(path)}</loc><lastmod>${modified}</lastmod></url>`).join('\n');
 writeFileSync('dist/sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`);
 writeFileSync('dist/llms.txt', llmsText());
 rmSync(ssrDir, { recursive: true, force: true });
