@@ -2,6 +2,7 @@ import { aboutParagraphs, experience, leadership, portfolioProjects, publication
 
 type PageMeta = {
   path: string;
+  canonical?: string; // a page whose prerendered HTML is another page's names that page as the one to index
   title: string;
   description: string;
 };
@@ -9,6 +10,7 @@ type PageMeta = {
 const site = siteConfig.website;
 const personId = `${site}/#person`;
 const absolute = (href: string) => (href.startsWith('/') ? `${site}${href}` : href);
+export const urlOf = (path: string) => (path === '/' ? site : `${site}${path}`);
 
 export const pages: PageMeta[] = [
   {
@@ -18,6 +20,7 @@ export const pages: PageMeta[] = [
   },
   {
     path: '/publications',
+    canonical: '/', // the same desk markup as /, turned to its research page
     title: 'Papers | Clark Peng',
     description: 'Papers by Clark Peng, including VideoPhy-2 at ICLR 2026 and DialectGen at the NeurIPS 2025 ResponsibleFM workshop.',
   },
@@ -73,7 +76,7 @@ const structuredData = (path: string) => {
   ];
 
   if (path === '/') graph.push({ '@type': 'ProfilePage', url: site, name: meta.title, dateModified: new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' }), mainEntity: { '@id': personId } });
-  if (path === '/publications') graph.push(...scholarlyArticles);
+  if (path === '/' || path === '/publications') graph.push(...scholarlyArticles);
 
   return { '@context': 'https://schema.org', '@graph': graph };
 };
@@ -83,7 +86,7 @@ const escapeHtml = (value: string) =>
 
 export const renderHead = (path: string) => {
   const meta = pageMeta(path);
-  const url = path === '/' ? site : `${site}${path}`;
+  const url = urlOf(meta.canonical ?? path);
   const title = escapeHtml(meta.title);
   const description = escapeHtml(meta.description);
   const json = JSON.stringify(structuredData(path)).replace(/</g, '\\u003c');
