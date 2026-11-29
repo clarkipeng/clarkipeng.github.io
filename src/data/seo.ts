@@ -58,7 +58,10 @@ const person = {
   image: absolute(siteConfig.avatarUrl),
   jobTitle: 'Computer science student',
   description: pages[0].description,
-  affiliation: { '@type': 'CollegeOrUniversity', name: 'University of California, Los Angeles', url: 'https://www.ucla.edu' },
+  affiliation: [
+    { '@type': 'CollegeOrUniversity', name: 'University of California, Los Angeles', url: 'https://www.ucla.edu' },
+    { '@type': 'Organization', name: 'Catapult', url: 'https://playcatapult.io' },
+  ],
   sameAs: socialLinks.map((link) => link.href),
 };
 
