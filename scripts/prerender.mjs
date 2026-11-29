@@ -1,5 +1,6 @@
 // Writes static HTML for each public route so crawlers that do not run JavaScript see real content.
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const ssrDir = 'dist-ssr';
@@ -15,14 +16,20 @@ for (const { path } of pages) {
 
 // Old addresses: a tiny page that replaces itself with the new one before anything loads. Google reads an instant
 // meta refresh as a permanent redirect; a noindex beside it would be a second, conflicting signal.
+// Each is written as both path.html and path/index.html, so it holds with or without a trailing slash, and beside a
+// folder of the same name (/portfolio and /portfolio/portfolio-1).
 for (const { path, to } of redirects) {
-  writeFileSync(`dist${path}.html`, `<!doctype html>
+  const html = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Clark Peng</title>
 <link rel="canonical" href="${urlOf(pages.find((page) => page.path === to)?.canonical ?? to)}">
 <meta http-equiv="refresh" content="0; url=${to}">
 <script>location.replace(${JSON.stringify(to)} + location.search);</script>
 </head><body><a href="${to}">Clark Peng</a></body></html>
-`);
+`;
+  for (const file of [`dist${path}.html`, `dist${path}/index.html`]) {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, html);
+  }
 }
 
 const urls = pages.filter((page) => !page.canonical).map(({ path }) => `  <url><loc>${urlOf(path)}</loc></url>`).join('\n');

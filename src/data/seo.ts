@@ -32,9 +32,12 @@ export const pages: PageMeta[] = [
 ];
 
 // Old addresses that now live on the desk; GitHub Pages serves each a static page that sends it there at once.
+// The portfolio-N pages are the old Jekyll site's 4D Suika and VideoPhy-2 pages, which Google still lists.
 export const redirects = [
   { path: '/portfolio', to: '/' },
   { path: '/desk', to: '/' },
+  { path: '/portfolio/portfolio-1', to: '/' },
+  { path: '/portfolio/portfolio-2', to: '/publications' },
 ];
 
 // Each page loads one font stylesheet; two Inter sheets would fight over the same faces. The site's is the default in
