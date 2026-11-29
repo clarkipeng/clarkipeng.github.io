@@ -81,7 +81,7 @@ Taste, verified facts, and workflow rules for Clark's personal site and resume. 
 
 | Card | Repo | Command |
 | --- | --- | --- |
-| ray | RayTraceModel | `desk/clip.sh accum` (`bounces` for the alternate) |
+| ray | RayTraceModel | `desk/clip.sh sweep` (`accum` and `bounces` for the alternates) |
 | arena | producer-arena | `uv run --with-editable <fl-studio-mcp>/mcp-server tools/trailer/trailer.py <out dir>` (also cuts the trailer) |
 | suika | 4dsuika | `make build && make site-clips` |
 | sine | FiatLudum | `Tools/Capture/site-clips.sh` |
