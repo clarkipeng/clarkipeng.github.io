@@ -9,7 +9,9 @@ const { pages, redirects, render, renderHead, llmsText, urlOf } = await import(p
 const template = readFileSync('dist/index.html', 'utf8');
 // The last change to what the site serves (not a build date, which moves on every deploy): sitemap lastmod and the
 // profile's dateModified. CI checks out full history so this isn't just the head commit.
-const modified = execSync('git log -1 --format=%cs -- src public index.html', { encoding: 'utf8' }).trim();
+const modified = execSync('git log -1 --format=%cI -- src public index.html', { encoding: 'utf8' }).trim();
+// Google reads dateModified as a full ISO 8601 date-time and flags a bare date.
+if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(Z|[+-]\d\d:\d\d)$/.test(modified)) throw new Error(`dateModified is not an ISO 8601 date-time: ${modified}`);
 
 for (const { path } of pages) {
   const html = template
