@@ -59,5 +59,13 @@
     "clips": [
       "arena-01.mp4"
     ]
+  },
+  "laser": {
+    "poster": "laser-poster.jpg",
+    "clips": [
+      "laser-01.mp4",
+      "laser-02.mp4",
+      "laser-03.mp4"
+    ]
   }
 }
