@@ -27,7 +27,7 @@ Verified facts about Clark for the site and resume; the rules for using them are
 - Sine Oculus: game for UCLA Fiat Ludum 2025 (72-hour jam, Apr 12-15, 2025, 27 entries), by Lanzalot, Abignerd1, and werus23 (Clark; credited for programming and shaders, with Rahul, Kevin, and Bill); https://lanzalot.itch.io/sine-oculus; playable in the browser (Unity). Placement unknown: do not claim a rank. Other projects that may join the site later: LaserGame and Lightroom (local workspaces and Agentworld gallery renders exist; get facts from those or the PI before writing copy).
 - Codeforces: werus23, Expert, max 1720 (as of June 2026)
 - Camfer internship dates: Aug - Dec 2025.
-- Resume trim (Clark, 2026-11-30, "trim the negative signal stuff out", "sometimes less is more"): the SWE resume drops Codeforces Expert, USAPhO Silver, Kaggle Top 1%, Mojo, C#, Azure, vLLM/SGLang, the HMC lab entry and the Scale AI 100+ solutions bullet. Do not add them back.
+- Resume trim (Clark, 2026-11-30, "trim the negative signal stuff out", "sometimes less is more", "do all 5"): both resumes (SWE and research) drop Codeforces Expert, USAPhO Silver, Kaggle Top 1%, Mojo, C#, Azure, vLLM/SGLang, the HMC lab entry and the Scale AI 100+ solutions bullet. Do not add them back.
 - Was about to join Modular before Catapult; wrote practice GPU kernels in Mojo/CUDA
 - X handle: clarkipeng (x.com/clarkipeng may 404 externally; keep as-is)
 
