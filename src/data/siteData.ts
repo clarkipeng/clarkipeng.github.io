@@ -150,7 +150,7 @@ export const experience = [
     company: 'Catapult (YC S26)',
     companyUrl: 'https://playcatapult.io/',
     location: 'San Francisco, CA',
-    period: 'Jun 2026 - Sep 2026',
+    period: 'Jun 2026 - Present',
     description: 'Built the real-time platform behind Catapult\'s 30 games and the first version of Music Arena.',
     tags: ['Product Engineering', 'Games', 'Systems'],
   },

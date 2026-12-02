@@ -2,22 +2,31 @@
 
 Read `~/.agentworld/lab/taste.md` first; this file refines it for this repo.
 
+## Story and surfaces
+
+- Clark is a builder first: AI research, games, graphics and simulations are one story about making ambitious things, not separate piles of credentials. His own words in FACTS.md set the personal voice.
+- The site shows personality and lets the work demonstrate depth. It is not a resume: say what a project is and why it is interesting, then stop.
+- A resume names Clark's contribution and the result. A top-accomplishments document leads with the accomplishment itself (co-founding a YC company, a co-first-author ICLR paper, ICPC Top 10), then uses technical details only to establish ownership.
+- Selection is part of writing. A true credential can still weaken the page; make the strongest work easier to see instead of proving that Clark has done many things.
+- Both resumes intentionally omit Codeforces Expert, USAPhO Silver, Kaggle Top 1%, Mojo, C#, Azure, vLLM/SGLang, the HMC lab entry and the Scale AI 100+ solutions bullet. Do not restore them without a direct request. A dedicated honors or accomplishments document may use a relevant omitted distinction.
+
 ## Voice
 
-- Show personality, not a list of facts: enthusiastic, casual and human, with no emoji and nothing oversold ("just say I co-run ACM AI"). The PI's own words (the "Interests" line in FACTS.md) set the voice.
-- Say what a thing is and what it did, never its ingredient list ("with BVHs, Verlet sphere physics, and a custom shader"), buzzwords (agent counts, GPU models, "H100"), parenthetical asides ("30B MoE (3B active)") or consulting-speak ("like-for-like workload", "end-to-end throughput"). Name models by their real shorthand ("Qwen3.5-VL-30B"); venues and awards go in their own clause.
+- Be enthusiastic, casual and human, with no emoji and nothing oversold ("just say I co-run ACM AI").
+- On the site, say what a thing is and what it did, never its ingredient list ("with BVHs, Verlet sphere physics, and a custom shader"), benchmark dump, GPU model or consulting-speak ("like-for-like workload", "end-to-end throughput"). A resume may use a measured technical result when it establishes impact, such as 1M agents at 120 FPS. Name models by their real shorthand ("Qwen3.5-VL-30B"); venues and awards go in their own clause, not a parenthetical aside.
 - No redundancy at any scale: nothing already visible on the page, and nothing a heading already says (under a "UCLA ACM AI" heading the bullet says "Run ACM AI's...").
 - No self-evaluation ("strong research footprint", "novel", "award-winning"): let facts establish it, with plain verbs (built, developed, ran - not discovered).
-- Numbers need denominators and context or they get cut. Never cite code volume (lines, files, packages, tests); say what the thing does.
-- Every claim must survive an interviewer probing it; delete one whose check would embarrass (aggregate citations from 1000+ author papers, "validated when Meta published the same thing").
-- Do not dress responsibilities as accomplishments or invent outcomes; with no result, state the activity plainly. One accomplishment per slot; supporting honors compress into headings or footers.
-- Resume skills are interview promises: list only tools the PI has used enough to defend.
 - Before finishing a writing pass, reread every line asking "would a human write this?" and rewrite what reads like an LLM (parallel clause stacks, qualifier stacks) shorter.
 
-## Facts
+## Evidence
 
 - Facts live in FACTS.md. Never invent or infer one: check local repos and existing records first, then ask the PI. Mixing details between projects (Harvey Mudd's batch packing on UCLA NLP) is the worst failure mode. A dependency establishes a project's stack, not personal proficiency in every library.
 - When the PI corrects a fact, update FACTS.md at once.
+- Lead with an accomplishment, then establish Clark's personal contribution. A venue or award does not replace what he built, and an implementation list does not replace the result.
+- Numbers need denominators and context or they get cut. Never cite code volume (lines, files, packages, tests); say what the thing does.
+- Every claim must survive an interviewer probing it. Delete aggregate citation counts, Meta priority comparisons, unverified superlatives, name-drops without a formal distinction, SAT and valedictorian claims.
+- Do not dress responsibilities as accomplishments or invent outcomes; with no result, state the activity plainly. One accomplishment per slot; supporting honors compress into headings or footers.
+- Resume skills are interview promises: list only tools the PI has used enough to defend.
 - No email address anywhere on the site: no mailto, no contact field, not in structured data or llms.txt (the PI, 2026-11-17). The linked resume PDF may show it.
 
 ## Look

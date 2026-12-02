@@ -16,7 +16,7 @@ export const pages: PageMeta[] = [
   {
     path: '/',
     title: 'Clark Peng | CS at UCLA',
-    description: 'Clark Peng is a computer science student at UCLA and former CTO of Catapult (YC S26). He builds simulations and games, and his research includes VideoPhy-2 (ICLR 2026).',
+    description: 'Clark Peng is a computer science student at UCLA and co-founder and CTO of Catapult (YC S26). He builds simulations and games, and his research includes VideoPhy-2 (ICLR 2026).',
   },
   {
     path: '/publications',
@@ -27,7 +27,7 @@ export const pages: PageMeta[] = [
   {
     path: '/resume',
     title: 'Resume | Clark Peng',
-    description: 'Resume of Clark Peng, a computer science student at UCLA and former CTO of Catapult.',
+    description: 'Resume of Clark Peng, a computer science student at UCLA and co-founder and CTO of Catapult.',
   },
 ];
 

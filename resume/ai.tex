@@ -72,38 +72,8 @@
 
 \begin{document}
 
-% AI TAILORING CONTEXT:
-% ACTIVE VERSION: v2026-research (research-first; for research, MTS, and lab roles such as a16z Frontier)
-% - Visible resume optimized for Citadel SWE / quant dev and general SWE: systems skills, C++/algorithms, cloud reliability, ML training performance, coding-agent evaluation, Kaggle/ICPC, and graphics systems.
-% - Wording rule: keep visible bullets high-signal and manager-readable. Avoid niche implementation crumbs from attention-kernel internals unless tailoring specifically for ML infra / training systems roles.
-% - Compared against old public 2025 resume PDF and Resume_Work_AI (7-10): retained strongest older signals (Camfer scale, CAD translation/replay, Scale AI coding harnesses, Kaggle, ICPC, graphics) while removing phone number, HMC/MIT Beaverworks, broad research-only framing, and weaker/older project details from the visible version.
-% - Keep visible resume one page. Add role-specific variants as comments first, then promote only the strongest role-relevant bullets.
-% - Formatting rule: experience can use bullets, but the bottom achievements section should stay compact and table-like rather than repeating one bullet under every heading.
-% - Catapult (YC S26): co-founder and CTO from Jun to Sep 2026; Clark left to return to UCLA. Never present the role as current.
-% - Catapult context: do not frame the company as AI researcher tooling unless the user explicitly changes that positioning.
-% - For Citadel / quant / systems roles: emphasize C++, Python, algorithms, ICPC, Kaggle, GPU programming, distributed systems, reliability, and hard performance/data-scale numbers.
-% - For AI infrastructure roles: emphasize Catapult systems/product engineering, Camfer multimodal training throughput, synthetic data pipelines, distributed rollouts, and cloud lifecycle handling.
-% - For research roles: emphasize UCLA NLP, VideoPhy-2 (ICLR 2026), DialectGen, Event Detection via PDF Regression, and HMC music model steering.
-% - Clark was about to join Modular before Catapult and learned Mojo/CUDA; keep this as a skills/performance signal unless the user confirms an actual Modular role.
-% - Phone number was removed by preference; ask before re-adding it to the header or website.
-%
-% OPTIONAL BACKGROUND BANK FOR FUTURE TAILORING:
-% - Catapult details: startup in YC Summer 2026 batch; evaluated 19 frontier LLMs from 7 labs across 1K agent games, generating 257M tokens. Avoid unsupported claims about AI research tooling.
-% - If applying to SWE / quant dev: lead with systems credibility, C++ problem solving, ICPC, Kaggle, Dockerized execution, cloud reliability, CUDA/Mojo, and low-level graphics/GPU projects.
-% - Additional defensible systems skills: C++17/20 STL, C++ concurrency/multithreading, Linux, gdb, CMake, CUDA programming model, GPU kernels, PostgreSQL, NumPy, pandas, SciPy.
-% - Kernel-writing context: wrote practice convolution, attention, and other GPU kernels in Mojo; visible resume can use CUDA/Mojo GPU kernels for familiarity, but avoid claiming production handwritten CUDA kernel work unless added later.
-% - If applying to trading / quant research: emphasize Kaggle (active 2023--2025), event-boundary probability-density regression, statistical modeling, leaderboard performance, and algorithmic contest strength.
-% - Scale AI: authored expert competitive-programming solutions and built Dockerized environments for coding-agent/RLVR evaluation. Also contributed a few expert questions to Humanity's Last Exam; keep this as a small subpoint only when benchmark/question-writing experience matters.
-% - UCLA NLP: VideoPhy-2 is ICLR 2026 and won Best Paper at the ICML 2025 World Models Workshop; also contributed to DialectGen on dialect robustness in multimodal generation.
-% - UCLA NLP current MoE project: optimized 30B MoE (3B active) routing-alignment training with teacher/student passes; changed large padded batches into a single packed batch using FlashAttention sequence-length packing, reducing padding/model passes for a 2x speedup.
-% - HMC Music Retrieval Lab: researched MusicGen steering with prompt distillation, DPO, self-distillation, A/B testing, and activation analysis across 1M+ audio datapoints.
-% - Camfer: worked in a 50k+ line codebase; worked on LLM post-training and mid-training; improved model training throughput 10x; accelerated preprocessing/tokenization 100x from hours to minutes; processed 800k CAD parts; built distributed EC2 rollouts and a replay layer that caught dozens of integration-test misses.
-% - Camfer optional details: 10,000+ line CAD data translation/replay layer; SolidWorks and Onshape APIs; deterministic trace replay; async rollouts ran on 8 EC2 instances and supported 100; doubled active/addressable user base if the metric is appropriate for the target role.
-% - Competitive programming: Codeforces handle werus23, Expert with 1720 max rating and 469 solved problems as of June 2026; user also reports USACO Platinum.
-% - Graphics projects: 4D C++/OpenGL fruit-merging game engine, CPU/audio raytracer, GPU-accelerated Unity slime simulation with 1M agents at 120 FPS, BVHs, custom 4D shader, Verlet sphere physics, RL arm trained to grasp objects and throw them at targets, emergent simulation interests. Keep the visible version focused on graphics/performance; omit the RL arm unless tailoring to robotics or Unity roles.
-% - Audio raytracing context: user reports shooting 44 * 15k rays per minute (~660k rays/min).
-% - ACM AI: president of UCLA's largest AI organization; 800+ members, 30 officers, ~$5k budget, ML hackathons, projects, and collaborations with ICPC, Studio, Hack, and Cyber.
-% - Publication links worth adding when role-relevant: VideoPhy-2 OpenReview, DialectGen arXiv/OpenReview, Event Detection via PDF Regression arXiv.
+% Writing judgment: ../TASTE.md. Verified claims: ../FACTS.md.
+% This is the research/ML variant; keep it to one page.
 
 \begin{center}
     \textbf{\Huge \scshape Clark Peng} \\ \vspace{1pt}
@@ -127,27 +97,27 @@
       {UCLA NLP Group}{Los Angeles, CA}
       {Student Researcher}{Oct 2024 -- Present}
       \resumeItemListStart
-        \resumeItem{Co-first author of \href{https://arxiv.org/abs/2503.06800}{\textbf{VideoPhy-2}}, a video-physics benchmark (ICLR 2026, ICML workshop Best Paper); 170+ citations.}
-        \resumeItem{Built its data-generation pipeline, expanding it 6x, and generated all 6,800 videos across 7 models, quantizing open models and parallelizing inference with Ray and Ring/Ulysses sequence parallelism.}
-        \resumeItem{Trained VideoPhy-2-AutoEval, a judge that correlates 81--236\% better with human ratings than Gemini-2.0-Flash-Exp.}
-        \resumeItem{Co-authored \href{https://arxiv.org/abs/2510.14949}{\textbf{DialectGen}} on dialect robustness in image and video generation (ResponsibleFM, NeurIPS 2025).}
-        \resumeItem{Second author of \textbf{Cross-Lingual Alignment for Decoder-Only Models using MoE Routers}, aligning MoE routing so models up to Qwen3.5-VL-30B learn new languages with fewer samples; packed teacher and student batches for 2.1x faster training, now the team default.}
+        \resumeItem{Co-first author of \href{https://arxiv.org/abs/2503.06800}{\textbf{VideoPhy-2}}, a video-physics benchmark accepted to ICLR 2026 and named Best Paper at the ICML 2025 World Models Workshop.}
+        \resumeItem{Built its data-generation pipeline, expanded it 6x, and generated all 6,800 videos across 7 models.}
+        \resumeItem{Trained VideoPhy-2-AutoEval, improving correlation with human ratings by 81--236\% over Gemini-2.0-Flash-Exp.}
+        \resumeItem{Co-authored \href{https://arxiv.org/abs/2510.14949}{\textbf{DialectGen}} on dialect robustness in image and video generation at ResponsibleFM, NeurIPS 2025.}
+        \resumeItem{Second author of \textbf{Cross-Lingual Alignment for Decoder-Only Models using MoE Routers}; made training 2.1x faster by packing teacher and student batches, now the team default.}
       \resumeItemListEnd
 
     \resumeSubheading
       {\href{https://playcatapult.io}{Catapult (YC S26)}}{San Francisco, CA}
       {Co-founder and CTO}{Jun 2026 -- Present}
       \resumeItemListStart
-        \resumeItem{Built the game API for a benchmark that ran 19 frontier LLMs from 7 labs through 1K games, producing 257M tokens of reproducible gameplay.}
-        \resumeItem{Built the core of a 30-game platform on Postgres and Durable Objects, with idempotent moves and change-aware CI.}
-        \resumeItem{Built the first version of \href{https://musicarena.io}{Music Arena}, where AI models make music in FL Studio, plus its plugin and \href{https://pypi.org/project/flpkit/}{flpkit} (PyPI).}
+        \resumeItem{Built the game API for a benchmark that ran 19 frontier LLMs from 7 labs through 1K agent games, producing 257M tokens of reproducible gameplay.}
+        \resumeItem{Built the core of a 30-game platform, with reconnect-safe moves and CI that runs only the checks affected by each change.}
+        \resumeItem{Built the first version of \href{https://musicarena.io}{Music Arena}, where AI models make music in FL Studio, along with its plugin and \href{https://pypi.org/project/flpkit/}{flpkit} (PyPI).}
       \resumeItemListEnd
 
     \resumeSubheading
       {\href{https://camfer.dev}{Camfer (YC S24)}}{San Francisco, CA}
       {Software Engineering Intern}{Aug 2025 -- Dec 2025}
       \resumeItemListStart
-        \resumeItem{Made Qwen2.5-VL and Qwen3-VL mid- and post-training 10x faster through multimodal sequence packing and data preparation, then optimized further with FlashAttention-3, Triton kernels, quantization, and FSDP.}
+        \resumeItem{Made Qwen2.5-VL and Qwen3-VL mid- and post-training 10x faster through multimodal sequence packing and data preparation.}
         \resumeItem{Built a sharded synthetic-data pipeline turning 800K CAD parts into 600M+ tokens for pretraining and fine-tuning; added Onshape support, doubling the addressable user base.}
         \resumeItem{Built async EC2 rollouts for model error correction and a CAD replay layer that caught errors tests missed.}
       \resumeItemListEnd
