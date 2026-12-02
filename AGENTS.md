@@ -22,3 +22,4 @@ Mechanics for the PI's personal site and resume; judgment is in TASTE.md and fac
 | sine | FiatLudum | `Tools/Capture/site-clips.sh` |
 | rl | RLHandTargetProject | `tools/showcase/site-clips.sh` |
 | catapult | catapult-games | `bun scripts/trailer/launch.ts all` (also cuts the launch trailer) |
+| slime | SlimeSim3D | `Tools/Capture/site-clips.sh` |
