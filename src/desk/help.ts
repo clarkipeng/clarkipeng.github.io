@@ -20,6 +20,7 @@ export const HELP: Record<string, string> = {
   ridge: 'How far outside the card edge the food band sits.',
   ridgeW: 'How wide each food band is.',
   // Cards
+  cardThick: 'Resting Polaroid cardstock edge thickness (grows naturally as a card lifts or tilts in 3D).',
   shadow: 'How dark card shadows are.',
   lift: 'How high a picked-up card rises.',
   flipS: 'How long a card takes to flip open. Closing takes a bit less.',
@@ -29,7 +30,6 @@ export const HELP: Record<string, string> = {
   // Landing
   landBurst: 'How hard a landing card pushes the slime under it out past its edges.',
   drawStagger: 'The delay between cards dealt off a deck.',
-  shove: 'How far a dropped card pushes the cards it lands on. 0 turns it off.',
   // Media
   fadeIn: 'How long a hovered card\'s clip takes to fade in.',
   fadeOut: 'How long it takes to fade back to the still.',
@@ -63,6 +63,7 @@ export const HELP: Record<string, string> = {
   gamma: 'Ink contrast. Higher hides faint trails and keeps only strong veins.',
   soft: 'How blurred the ink is when drawn.',
   grain: 'The paper\'s own texture, and how unevenly it takes ink.',
+  relief: 'Height of the lit veins. At zero, the slime looks like flat ink.',
   tint: 'How much of its color a closed card puts into the slime (an open card always puts in all of it).',
   hueMix: 'How far that color moves from the shared olive toward the card\'s open ink.',
   // Colors

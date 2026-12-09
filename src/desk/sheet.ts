@@ -1,34 +1,14 @@
-// The turning page as paper, one shape for the physics (world.surface in physics.ts) and the picture (wgsl.ts sheet()):
-// its profile, the cross-section along the turn, swept across it and cut to the page. From the page's bottom-right
-// corner C along dir (up and left, at angle a), each of NODES points of the profile is where the paper m from the corner
-// (its material) lies now: X along dir, Z up, and its angle TH (0: lying face up, PI: turned over, back up). The models:
-//   curl (0): the corner rolls up a cylinder of radius R whose foot (the fold) is d from the corner; the rest (the flap)
-//     lies turned over on top, 2R up.
-//   board (1): a stiff page, swung over about the spine (the line across the turn through the far corner, which stays
-//     down), as the fold goes from where the turn began to the spine (progress p, 0 to 1).
-//   bend (2): the same, bending in one arc that rises off the spine as it swings over.
-//   paper (3): the note's sheet (note.ts stepChain) pinned at the spine: a hand carries the corner from where it lay
-//     over the spine, just above the page (lift: how high, of the way to the spine), folding it over flat, and lays it
-//     down on the other side; the rest is the sim.
-// Things on it rest on the highest paper under them, never on paper passing over them. The curl's turned-over free
-// edge sags to the paper under it, so it slides under what lies ahead of it instead of meeting it as a wall (the physics
-// only; the other models turn their free edge over the spine, through the air, and a sagging one would sweep the desk
-// at the hand's speed).
-//
-//   const sheet = createSheet({ state(t, out) { out[0] = d; out[1] = a; out[2] = d0; }, rollR, model: () => 0 });
-//   sheet.page(ox, w, h, k); // where the page is (world CSS px: its left edge, its size) and its scale
-//   world.surface = sheet;   // prepare / at / moving / top, as physics.ts asks
+// The turning page as a deforming physical sheet: one 1D elastica/roll profile swept across the fold and cut to the page,
+// shared directly by rigid-body contact (world.surface in physics.ts) and 3D page rendering.
 import type { Surface } from './physics.ts';
 import { paperChain, stepChain, type Chain } from './note.ts';
 
 export const NODES = 48;
-export const BINS = 64; // the shader's lookup of which segments reach each strip across the turn (uniforms.ts writeSheet)
-const EPS = 1 / 2000; // s: the step a point of paper's velocity is measured over
-const SAG = 40; // CSS px at k = 1: the length of a turned-over free edge that sags to the paper under it
-const PAPER = { h: 1 / 480, drag: 0.03, bend: 80 }; // the page's sim: its step (s), the air on its face, its stiffness (stepChain)
+const EPS = 1 / 2000, SKIN = 2.8; // s: finite-difference step; CSS px: chord + half-stock clearance
+const PAPER = { h: 1 / 480, drag: 0.03, bend: 80 };
 
 export interface SheetOptions {
-  state: (t: number, out: Float64Array) => void; // out: the fold d, its angle a, and the fold where the turn began
+  state: (t: number, out: Float64Array) => void;
   rollR: (d: number) => number;
   model: () => number;
   gravity?: () => number;
@@ -37,25 +17,26 @@ export interface SheetOptions {
 export interface Sheet extends Surface {
   still: boolean;
   X: Float64Array; Z: Float64Array; M: Float64Array; TH: Float64Array;
-  dx: number; dy: number; // dir
-  reach: number; // how far along dir any paper is off the desk (-1: none)
-  low: number; // the nearest any is (along dir)
-  R: number; // the roll's radius (curl)
+  dx: number; dy: number;
+  reach: number;
+  low: number;
+  R: number;
   page(x: number, w: number, h: number, k: number): void;
   at(out: Float64Array, vel?: boolean, z?: number): void;
 }
 
 export function createSheet({ state, rollR, model, gravity = () => 0, lift = () => 0.15 }: SheetOptions): Sheet {
   const N = NODES, X = new Float64Array(N), Z = new Float64Array(N), M = new Float64Array(N), TH = new Float64Array(N);
-  const BX = new Float64Array(N), BZ = new Float64Array(N); // EPS later, the same paper
+  const BX = new Float64Array(N), BZ = new Float64Array(N);
   const A = new Float64Array(3), B = new Float64Array(3), q = new Float64Array(3), was = new Float64Array(2 * N);
-  let ox = 0, W = 0, H = 0, L = SAG, sagL = L, S = 1, bdx = -1, bdy = 0, ch: Chain | null = null, simT = -1, simD0 = NaN;
-  const from = new Float64Array(2); // where the hand took the corner from (from the spine, up)
+  let ox = 0, W = 0, H = 0, S = 1, bdx = -1, bdy = 0, ch: Chain | null = null, simT = -1, simD0 = NaN;
+  const from = new Float64Array(2);
   const sh = { top: 0, speed: 0, still: true, X, Z, M, TH, dx: -1, dy: 0, reach: -1, low: 1e6, R: 0 } as unknown as Sheet;
-  sh.page = (x, w, h, k) => { ox = x; W = w; H = h; L = SAG * k; };
+  sh.page = (x, w, h) => { ox = x; W = w; H = h; };
   const span = (a: number) => W * Math.cos(a) + H * Math.sin(a);
   const progress = (d: number, d0: number, S: number) => Math.min(1, Math.max(0, (d - d0) / Math.max(S - d0, 1)));
-  // Where the paper m from the corner is (q: X, Z, TH), for an analytic model md at fold d, angle a (the turn began at d0).
+  const lerp = (a: number, b: number, f: number) => a + (b - a) * f;
+
   const place = (md: number, d: number, a: number, d0: number, m: number) => {
     const S = span(a);
     if (md === 0) {
@@ -70,14 +51,14 @@ export function createSheet({ state, rollR, model, gravity = () => 0, lift = () 
     const r = S / ph, ps = al + (ph * s) / S;
     q[0] = S - r * (Math.sin(ps) - Math.sin(al)); q[1] = r * (Math.cos(al) - Math.cos(ps)); q[2] = ps;
   };
-  // The paper each point follows: the curl's dense on its roll (and the flap and the flat page one piece each), else even.
+
   const materials = (md: number, d: number) => {
     if (md !== 0) { for (let j = 0; j < N; j++) M[j] = (j / (N - 1)) * S; return; }
     const R = d > 0 ? rollR(d) : 0, lo = Math.min(Math.max(0, d - Math.PI * R), S), hi = Math.min(Math.max(d, 0), S);
     M[0] = 0; M[N - 1] = S;
     for (let j = 1; j < N - 1; j++) M[j] = lo + ((j - 1) / (N - 3)) * (hi - lo);
   };
-  // The paper's sim at time t: from the curl where the turn began, then the hand along its path.
+
   const sim = (t: number, d: number, a: number, d0: number) => {
     const n = N - 1;
     if (!ch || t < simT - 1e-9 || d0 !== simD0) {
@@ -91,30 +72,35 @@ export function createSheet({ state, rollR, model, gravity = () => 0, lift = () 
     was.set(ch.x);
     if (dt > 0) stepChain(ch, dt, { g: gravity(), drag: PAPER.drag, bend: PAPER.bend, lift: 0, h: PAPER.h });
     simT = t;
-    for (let j = 0; j < N; j++) { // point j is link n - j from the spine
+    for (let j = 0; j < N; j++) {
       const i = n - j;
       X[j] = S - ch.x[2 * i]; Z[j] = ch.x[2 * i + 1]; M[j] = (j / n) * S;
-      BX[j] = X[j] - (dt > 0 ? ((ch.x[2 * i] - was[2 * i]) / dt) * EPS : 0); BZ[j] = Z[j] + (dt > 0 ? ((ch.x[2 * i + 1] - was[2 * i + 1]) / dt) * EPS : 0);
+      BX[j] = X[j] - (dt > 0 ? ((ch.x[2 * i] - was[2 * i]) / dt) * EPS : 0);
+      BZ[j] = Z[j] + (dt > 0 ? ((ch.x[2 * i + 1] - was[2 * i + 1]) / dt) * EPS : 0);
     }
-    for (let j = 0; j < N; j++) { // its angle, along the paper, never jumping by a turn
+    for (let j = 0; j < N; j++) {
       const a0 = Math.max(j - 1, 0), a1 = Math.min(j + 1, N - 1);
       let th = Math.atan2(Z[a0] - Z[a1], X[a1] - X[a0]);
       if (j) th += 2 * Math.PI * Math.round((TH[j - 1] - th) / (2 * Math.PI));
       TH[j] = th;
     }
   };
+
   sh.prepare = (t) => {
     state(t, A); state(t + EPS, B);
     const md = model(), d = A[0], a = A[1], d0 = A[2];
-    S = span(a); sagL = md === 0 ? L : 0; sh.dx = -Math.cos(a); sh.dy = -Math.sin(a); bdx = -Math.cos(B[1]); bdy = -Math.sin(B[1]);
+    S = span(a); sh.dx = -Math.cos(a); sh.dy = -Math.sin(a); bdx = -Math.cos(B[1]); bdy = -Math.sin(B[1]);
     sh.R = d > 0 ? rollR(d) : 0;
-    if (d <= 0) { // no turn: flat
+    if (d <= 0) {
       for (let j = 0; j < N; j++) { M[j] = X[j] = BX[j] = (j / (N - 1)) * S; Z[j] = BZ[j] = TH[j] = 0; }
       ch = null;
     } else if (md === 3) sim(t, d, a, d0);
     else {
       materials(md, d);
-      for (let j = 0; j < N; j++) { place(md, B[0], B[1], B[2], M[j]); BX[j] = q[0]; BZ[j] = q[1]; place(md, d, a, d0, M[j]); X[j] = q[0]; Z[j] = q[1]; TH[j] = q[2]; }
+      for (let j = 0; j < N; j++) {
+        place(md, B[0], B[1], B[2], M[j]); BX[j] = q[0]; BZ[j] = q[1];
+        place(md, d, a, d0, M[j]); X[j] = q[0]; Z[j] = q[1]; TH[j] = q[2];
+      }
     }
     let top = 0, sp = 0, reach = -1, low = 1e6;
     for (let j = 0; j < N; j++) {
@@ -126,41 +112,98 @@ export function createSheet({ state, rollR, model, gravity = () => 0, lift = () 
     sh.speed = sp + (Math.abs(B[1] - a) / EPS) * (W + H);
     sh.still = sh.speed < 1;
   };
-  // A turned-over point's height, the curl's free edge (the row's paper from m0) sagging to the paper under it.
-  const sag = (j: number, m0: number) => (sagL ? Z[j] * (1 - Math.min(1, Math.max(0, 1 - (M[j] - m0) / sagL)) * Math.max(0, -Math.cos(TH[j]))) : Z[j]);
-  const lerp = (a: number, b: number, f: number) => a + (b - a) * f;
-  // At world (out[0], out[1]): out = height, normal (3), and if vel, velocity (3): the highest paper there at most z up.
-  sh.at = (out, vel, zq = Infinity) => {
+
+  const sampleM = (arr: Float64Array, m: number) => {
+    let j = 0;
+    while (j < N - 2 && M[j + 1] < m) j++;
+    const dm = M[j + 1] - M[j], f = dm > 1e-9 ? Math.min(1, Math.max(0, (m - M[j]) / dm)) : 0;
+    return arr[j] + (arr[j + 1] - arr[j]) * f;
+  };
+
+  // True 2D swept-shell contact against both the flat desk (z = 0) and every lifted segment of the deforming page mesh.
+  // io[0..2] = (wx, wy, wz) in; out: io[0] = signed gap (< 0 penetrating), io[1..3] = outward unit normal, io[4..6] = mesh velocity.
+  sh.hit = (io, vel, reach) => {
+    const wx = io[0], wy = io[1], wz = io[2];
+    let bestGap = wz, bnx = 0, bny = 0, bnz = 1, bestM = -1, yN = 0;
+    const dx = sh.dx, dy = sh.dy;
+    if (sh.top > 1) {
+      const x = wx - ox - W, y = wy - H, Xp = x * dx + y * dy;
+      yN = y * dx - x * dy;
+      const pad = reach + 8;
+      if (Xp >= sh.low - pad && Xp <= sh.reach + pad) {
+        const s = -dy, c = -dx;
+        const m0 = Math.max((yN * s) / c, (-yN * c) / s), m1 = Math.min((W + yN * s) / c, (H - yN * c) / s);
+        if (m0 <= m1) {
+          for (let j = 0; j < N - 1; j++) {
+            const ma = M[j], mb = M[j + 1];
+            if (mb < m0 || ma > m1) continue;
+            if (Z[j] < 0.05 && Z[j + 1] < 0.05 && Math.abs(X[j] - ma) < 0.05 && Math.abs(X[j + 1] - mb) < 0.05) continue;
+            const dm = mb - ma;
+            const f0 = ma < m0 && dm > 1e-9 ? (m0 - ma) / dm : 0;
+            const f1 = mb > m1 && dm > 1e-9 ? (m1 - ma) / dm : 1;
+            const x0 = lerp(X[j], X[j + 1], f0), z0 = lerp(Z[j], Z[j + 1], f0), mc0 = lerp(ma, mb, f0);
+            const x1 = lerp(X[j], X[j + 1], f1), z1 = lerp(Z[j], Z[j + 1], f1), mc1 = lerp(ma, mb, f1);
+            if (Xp < Math.min(x0, x1) - pad || Xp > Math.max(x0, x1) + pad || wz < Math.min(z0, z1) - pad || wz > Math.max(z0, z1) + pad) continue;
+            const sx = x1 - x0, sz = z1 - z0, l2 = sx * sx + sz * sz;
+            if (l2 < 1e-9) continue;
+            const len = Math.sqrt(l2), rawF = ((Xp - x0) * sx + (wz - z0) * sz) / l2;
+            const f = Math.min(1, Math.max(0, rawF));
+            const cx = x0 + sx * f, cz = z0 + sz * f, du = Xp - cx, dz = wz - cz;
+            const tOver = rawF < 0 ? -rawF * len : rawF > 1 ? (rawF - 1) * len : 0;
+            if (tOver > reach + 3) continue;
+            const fnu = -sz / len, fnz = sx / len, sFront = du * fnu + dz * fnz, skin = cz > 0.25 ? SKIN : 0;
+            let gap = Infinity, nu = fnu, nz = fnz;
+            if (fnz >= -0.15) {
+              if (sFront >= 0) gap = Math.hypot(du, dz) - skin;
+              else if (tOver <= 4 && sFront >= -reach - 12) gap = sFront - skin;
+            } else {
+              // Overhanging/inverted flap: points on or inside the pocket (sFront >= -2) contact the ink face (fnu, fnz);
+              // points above the inverted flap (sBack > 2) rest on its upper back face (-fnu, -fnz, pointing +Z).
+              const sBack = -sFront;
+              if (sBack > 2 && tOver <= 4 && sBack <= reach) { gap = Math.hypot(du, dz); nu = -fnu; nz = -fnz; }
+              else if (cz > 2 && tOver <= 4 && sFront >= -reach - 10 && sFront <= reach) { gap = (sFront >= 0 ? Math.hypot(du, dz) : sFront) - skin; }
+              else if (ma <= m0 + 1e-3 && f === 0 && du >= -reach - 4 && Math.abs(dz) < 10) { gap = du - skin; nu = 1; nz = 0; }
+            }
+            if (gap < bestGap) {
+              bestGap = gap; bnx = nu * dx; bny = nu * dy; bnz = nz;
+              bestM = lerp(mc0, mc1, f);
+            }
+          }
+        }
+      }
+    }
+    io[0] = bestGap; io[1] = bnx; io[2] = bny; io[3] = bnz;
+    if (!vel) return;
+    if (bestM < 0) { io[4] = 0; io[5] = 0; io[6] = 0; return; }
+    const Xa = sampleM(X, bestM), Za = sampleM(Z, bestM);
+    const xa = Xa * dx - yN * dy, ya = Xa * dy + yN * dx;
+    const fvx = bestM * dx - yN * dy, fvy = bestM * dy + yN * dx;
+    const mb = fvx * bdx + fvy * bdy, yb = fvy * bdx - fvx * bdy;
+    const Xb = sampleM(BX, mb), Zb = sampleM(BZ, mb);
+    io[4] = (Xb * bdx - yb * bdy - xa) / EPS;
+    io[5] = (Xb * bdy + yb * bdx - ya) / EPS;
+    io[6] = (Zb - Za) / EPS;
+  };
+
+  // Visual top-surface height at (out[0], out[1]) for debug contour visualization (colliders.ts) and low-clearance queries.
+  sh.at = (out, _vel, zq = Infinity) => {
     const x = out[0] - ox - W, y = out[1] - H, dx = sh.dx, dy = sh.dy, Xp = x * dx + y * dy, yN = y * dx - x * dy;
-    out[0] = 0; out[1] = 0; out[2] = 0; out[3] = 1; out[4] = 0; out[5] = 0; out[6] = 0;
+    out[0] = 0; out[1] = 0; out[2] = 0; out[3] = 1;
     if (sh.top <= 1 || Xp > sh.reach) return;
-    // This row's paper: from m0 to m1 from the corner.
     const s = -dy, c = -dx, m0 = Math.max((yN * s) / c, (-yN * c) / s), m1 = Math.min((W + yN * s) / c, (H - yN * c) / s);
     if (m0 > m1) return;
-    let best = -1, bk = -Infinity, bz = 0, bf = 0;
+    let bk = -Infinity, bz = 0;
     for (let j = 0; j + 1 < N; j++) {
       const x0 = X[j], x1 = X[j + 1];
       if ((Xp < x0 && Xp < x1) || (Xp > x0 && Xp > x1)) continue;
       const f = x1 === x0 ? 0.5 : (Xp - x0) / (x1 - x0), m = lerp(M[j], M[j + 1], f);
       if (m < m0 || m > m1) continue;
-      const z = lerp(sag(j, m0), sag(j + 1, m0), f), key = z - 1e-4 * m; // level: the paper nearer the corner lies on top
-      if (z <= zq && key > bk) { bk = key; best = j; bz = z; bf = f; }
+      const z = lerp(Z[j], Z[j + 1], f), key = z - 1e-4 * m;
+      if (z <= zq && key > bk) { bk = key; bz = z; }
     }
-    if (best < 0) return;
-    let tu = X[best + 1] - X[best], tz = sag(best + 1, m0) - sag(best, m0);
-    if (tu < 0) { tu = -tu; tz = -tz; }
-    const l = Math.hypot(tu, tz) || 1, nu = -tz / l;
-    out[0] = bz; out[1] = nu * dx; out[2] = nu * dy; out[3] = tu / l;
-    if (!vel) return;
-    // Its velocity: where this paper (m along its row, page-flat at v) is a moment later.
-    const m = lerp(M[best], M[best + 1], bf), vx = m * dx - yN * dy, vy = m * dy + yN * dx, mb = vx * bdx + vy * bdy, yb = vy * bdx - vx * bdy;
-    let j = best;
-    while (j > 0 && M[j] > mb) j--;
-    while (j < N - 2 && M[j + 1] < mb) j++;
-    const fb = Math.min(1, Math.max(0, M[j + 1] === M[j] ? 0.5 : (mb - M[j]) / (M[j + 1] - M[j]))), Xb = lerp(BX[j], BX[j + 1], fb), Zb = lerp(BZ[j], BZ[j + 1], fb) * (bz / Math.max(lerp(Z[best], Z[best + 1], bf), 1e-9) || 1);
-    out[4] = (Xb * bdx - yb * bdy - x) / EPS; out[5] = (Xb * bdy + yb * bdx - y) / EPS; out[6] = (Zb - bz) / EPS;
+    out[0] = bz;
   };
-  // Whether the turn is moving paper that could reach a circle there (r: its radius).
-  sh.moving = (x, y, r) => !sh.still && (x - ox - W) * sh.dx + (y - H) * sh.dy - r < Math.max(sh.reach, 0) + 1 && x + r > ox && x - r < ox + W && y + r > 0 && y - r < H;
+
+  sh.moving = (x, y, r) => !sh.still && (x - ox - W) * sh.dx + (y - H) * sh.dy - r < Math.max(sh.reach, 0) + 2 && x + r > ox && x - r < ox + W && y + r > 0 && y - r < H;
   return sh;
 }

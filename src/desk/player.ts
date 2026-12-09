@@ -59,9 +59,12 @@ const idle = (fn: () => void) => ((window as Partial<Window>).requestIdleCallbac
 // Preload: once the intro is over and the page is idle, each card's first clip loads, one at a time, the page you are on
 // first, so a first hover plays at once. Later clips stay lazy. Nothing preloads on Save-Data or a 2g connection, on
 // phones (no hover), with reduced motion, or without WebGPU; then a player is made on first hover, as before.
+const canAutoVideo = () => {
+  const c = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+  return !desk.dead && !reduced && !!desk.gpu && !c?.saveData && !/2g$/.test(c?.effectiveType || '');
+};
 function preloadClips() {
-  const c = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection; // not in TS's DOM lib
-  if (desk.dead || desk.view.phone || reduced || !desk.gpu || c?.saveData || /2g$/.test(c?.effectiveType || '')) return;
+  if (desk.view.phone || !canAutoVideo()) return;
   const queue = sources.filter((s) => s.playlist && !s.player).sort((a, b) => Number(a.region !== desk.page) - Number(b.region !== desk.page) || a.order - b.order);
   const next = () => {
     const s = queue.shift();
@@ -136,10 +139,23 @@ class Player {
 }
 
 desk.videoSrc = null; desk.videoMix = 0; desk.probing = false; desk.probeKey = null; // probeKey: the probe holds hover on that card
+function phoneFocus(): Card | null {
+  if (!canAutoVideo()) return null;
+  const mid = scrollY + desk.view.h * 0.48, maxD = desk.view.h * 0.46;
+  let best: Card | null = null, bestD = maxD;
+  for (const s of sources) {
+    if (!s.playlist || s.flipTo || s.face >= 0.5) continue;
+    const d = Math.abs(s.y - mid) - (s === desk.videoSrc ? 45 : 0);
+    if (d < bestD) { best = s; bestD = d; }
+  }
+  if (best && !best.player) makePlayer(best);
+  return best;
+}
+
 // Only one card shows video at a time: a newly hovered card waits until the previous one has faded back to rest.
 function stepMedia(dt: number) {
   if (desk.probing) return; // the crossfade probe drives the player by hand
-  const hov = sources.find((s) => s.player && s.hoverOn) || null;
+  const hov = desk.view.phone ? phoneFocus() : sources.find((s) => s.player && s.hoverOn && !s.flipTo && s.face < 0.5) || null;
   if (hov && desk.videoSrc && hov !== desk.videoSrc) desk.videoSrc.player!.forceOut();
   if (hov && (!desk.videoSrc || desk.videoSrc.player!.state === 'rest')) desk.videoSrc = hov;
   for (const s of sources) s.player?.step(dt, s === hov && s === desk.videoSrc);

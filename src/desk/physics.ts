@@ -1,52 +1,18 @@
-// One small rigid-body sim for everything on the desk that falls, tumbles and gets thrown (the card box now, chips next).
-// Fixed timestep; sequential impulses with warm starting, and overlap pushed apart by split impulses (so it never adds
-// speed); contacts thinned to the deepest point per direction around a body; speculative contacts (a gap that closes
-// within a step is a contact), so nothing tunnels; sweep and prune between bodies; bodies at rest sleep and cost nothing.
-// No allocation per step. Units: CSS px and seconds; x right, y down the desk, z up toward you (gravity pulls -z).
-//
-//   const world = createWorld({ hz: 240, iters: 4 });
-//   const b = world.add({
-//     points,          // contact points x, y, z in the body's frame, about its centre of mass (a few dozen to ~100 is plenty)
-//     bound,           // radius about the centre of mass that holds every point
-//     mass, inertia,   // inertia: its body-frame diagonal (3)
-//     sdf,             // optional (io) => void: io[0..2] a body-frame point in; out, its outward normal (io[0..2]) and
-//                      //   signed distance to the surface (io[3]); other bodies' points hit this one only if it has one.
-//                      //   io[3] in: the side (of its z = 0 plane) the point touched it from last step, 0 if it did not:
-//                      //   a thin shape keeps a point pushed in past its middle on that side, not out through the other
-//     friction, bounce, // Coulomb mu; restitution
-//     damp,            // optional: angular velocity decays as exp(-damp t) while it touches something (0: none)
-//     x, q, v, w,      // position, rotation quaternion [w, x, y, z] (body to world), velocity, angular velocity
-//     render,          // optional (b) => void, after each advance it moved in: read world.pose(b, pos, rot)
-//   });
-//   world.surface = { top, speed, prepare(t), at(io, vel), moving(x, y, r) }: what everything rests on (the desk and the
-//     turning page, sheet.ts). top: its highest point; speed: its fastest; prepare(t): set it to time t; at: io[0..1] x, y
-//     in; out, the height and normal (io[0..3]) of the highest paper there at most z up (a point rests on what is under
-//     it, not on paper passing over it) and, if vel, its velocity (io[4..6]); moving: whether it moves under a circle (a
-//     body asleep there wakes).
-//   Floats cross these calls in arrays, not as arguments or return values: V8 allocates for those (and for Math.hypot).
-//   world.g = 9000;    // gravity, px/s²
-//   world.advance(t);  // fixed steps up to time t (s); world.pose(b, pos, rot) is interpolated between the last two
-//   world.stepped = () => {}; // optional: after each step (to act at an exact moment of the sim, whatever the frame rate)
-//   world.remove(b); const s = world.save(); world.load(s); // a load replays exactly (deterministic)
-//   world.hold(b, pos, q); // held: the app moves it (a card at rest, dragged or dealt); the sim never does, and
-//   b.held = false;        //   others meet it as one asleep. Let go, it sleeps until something wakes it.
+// Shared 3D rigid-body solver for cards, card boxes, sticky notes, and potato chips against the desk & deforming page sheet (sheet.ts).
+// Fixed 240 Hz step; sequential impulses with warm starting + split-impulse position push; speculative contacts; sweep-and-prune;
+// islands sleep together at zero idle cost. Units: CSS px and seconds; x right, y down, z up toward camera (gravity pulls -z).
 
-const SEC = 8, MAXC = 4096; // directions contacts are thinned to, per body and partner; contacts per step
-// Per contact: ra (0), rb (3), overlap (6), wanted normal speed (7), impulses n, t1, t2 (8), push (11), surface
-// velocity (12), 1 / mass of A and B (15), friction (17); then 3 rows of 16: d, ra x d, rb x d, IA (ra x d),
-// IB (rb x d), 1 / k.
+const SEC = 8, MAXC = 4096;
 const CF = 66, ROW = 18, RW = 16;
-const V = 12; // per body velocity floats: v, w, and the overlap push's v, w
-const REST = 0.5, NAP = 0.4; // a body that stays within REST px of where it came to rest for NAP s sleeps
+const V = 12;
+const REST = 0.5, NAP = 0.4;
 
-// A body-frame point in io[0..2]; out, its outward normal (io[0..2]) and signed distance (io[3]). See the header.
 export type Sdf = (io: Float64Array) => void;
-// What everything rests on (the desk and the turning page, curl.ts).
 export interface Surface {
   top: number;
   speed: number;
   prepare(t: number): void;
-  at(io: Float64Array, vel: boolean, z?: number): void;
+  hit(io: Float64Array, vel: boolean, reach: number): void;
   moving(x: number, y: number, r: number): boolean;
 }
 export interface BodyOptions {
@@ -62,7 +28,6 @@ export interface BodyOptions {
   q?: ArrayLike<number>;
   v?: ArrayLike<number>;
   w?: ArrayLike<number>;
-  render?: ((b: Body) => void) | null;
 }
 export interface Body {
   points: Float64Array;
@@ -72,7 +37,6 @@ export interface Body {
   friction: number;
   bounce: number;
   keep: number;
-  render: ((b: Body) => void) | null;
   im: number;
   Ib: Float64Array;
   Iw: Float64Array;
@@ -91,6 +55,12 @@ export interface Body {
   wside: Int8Array;
   sleep: boolean;
   held: boolean;
+  noPair?: boolean;
+  pairFriction?: number;
+  ignore?: Body | null;
+  grab: Float64Array | null; // [lx, ly, lz, tx, ty, tz]: 3D pinch-point spring target
+  hitJ: number;
+  hitAt: Float64Array;
   still: number;
   touch: boolean;
   moved: boolean;
@@ -103,15 +73,16 @@ export interface World {
   hz: number;
   bodies: Body[];
   time: number;
-  stepped?: (() => void) | null;
+  forces?: ((dt: number) => void) | null;
   add(o: BodyOptions): Body;
+  update(b: Body, o: Pick<BodyOptions, 'points' | 'bound' | 'mass' | 'inertia'>): void;
   remove(b: Body): void;
+  wake(b: Body): void;
   hold(b: Body, x: ArrayLike<number>, q: ArrayLike<number>): void;
+  move(b: Body, x: ArrayLike<number>, q: ArrayLike<number>, dt: number): void;
   advance(t: number): void;
   eachContact(fn: (b: Body, p: Float64Array, n: Float64Array) => void): void;
   pose(b: Body, pos: Float64Array, rot: Float64Array): void;
-  save(): Float64Array;
-  load(s: Float64Array): void;
 }
 export interface Shape {
   points: Float64Array;
@@ -120,24 +91,24 @@ export interface Shape {
   inertia: (m: number) => [number, number, number];
 }
 
-export function createWorld({ hz = 240, iters = 4, pushIters = 2 } = {}): World {
+export function createWorld({ hz = 240, iters = 6, pushIters = 3 } = {}): World {
   const h = 1 / hz, bodies: Body[] = [];
   let time = 0, alpha = 0, stepN = 0, order = new Int32Array(0), vel = new Float64Array(0);
   const cf = new Float64Array(MAXC * CF), ci = new Int32Array(MAXC * 4); // A, B (-1: the surface or a sleeping body), point, B's id
   let nc = 0;
-  const pick = new Int32Array(SEC), pd = new Float64Array(SEC), pk = new Float64Array(SEC * 6), cd = new Float64Array(7), so = new Float64Array(7), sn = new Float64Array(4);
+  const pick = new Int32Array(SEC), pd = new Float64Array(SEC), pk = new Float64Array(SEC * 6), cd = new Float64Array(7), so = new Float64Array(7), sn = new Float64Array(5);
   const world = { g: 9000, surface: null, hz, bodies } as World; // add, remove, ... and time are set below
 
   world.add = (o) => {
     const n = o.points.length / 3, I = o.inertia;
     const b: Body = {
       points: Float64Array.from(o.points), n, bound: o.bound, sdf: o.sdf || null,
-      friction: o.friction ?? 0.5, bounce: o.bounce ?? 0.2, keep: Math.exp(-(o.damp || 0) * h), render: o.render || null,
+      friction: o.friction ?? 0.5, bounce: o.bounce ?? 0.2, keep: Math.exp(-(o.damp || 0) * h),
       im: 1 / o.mass, Ib: Float64Array.of(1 / I[0], 0, 0, 0, 1 / I[1], 0, 0, 0, 1 / I[2]), Iw: new Float64Array(9), R: new Float64Array(9),
       x: Float64Array.from(o.x || [0, 0, 0]), q: Float64Array.from(o.q || [1, 0, 0, 0]), v: null!, w: null!, // set by reindex, below
       px: new Float64Array(3), pq: new Float64Array(4), ax: new Float64Array(3), aq: new Float64Array(4), // ax, aq: where it came to rest
       warm: new Float64Array(n * 3), wid: new Int32Array(n), wstep: new Int32Array(n).fill(-9), wside: new Int8Array(n),
-      sleep: false, held: false, still: 0, touch: false, moved: true, reach: 0, id: bodies.length,
+      sleep: false, held: false, grab: null, hitJ: 0, hitAt: new Float64Array(3), still: 0, touch: false, moved: true, reach: 0, id: bodies.length,
     };
     b.px.set(b.x); b.pq.set(b.q); b.ax.set(b.x); b.aq.set(b.q); orient(b);
     bodies.push(b); reindex();
@@ -145,12 +116,36 @@ export function createWorld({ hz = 240, iters = 4, pushIters = 2 } = {}): World 
     return b;
   };
   const wake = (b: Body) => { if (!b.held) { b.sleep = false; b.still = 0; } };
+  world.wake = wake;
+  world.update = (b, o) => {
+    const n = o.points.length / 3, I = o.inertia;
+    b.points = Float64Array.from(o.points); b.n = n; b.bound = o.bound;
+    b.im = 1 / o.mass; b.Ib.set([1 / I[0], 0, 0, 0, 1 / I[1], 0, 0, 0, 1 / I[2]]);
+    if (n * 3 > b.warm.length) { b.warm = new Float64Array(n * 3); b.wid = new Int32Array(n); b.wstep = new Int32Array(n).fill(-9); b.wside = new Int8Array(n); }
+    else b.wstep.fill(-9);
+    orient(b); wake(b); b.moved = true;
+  };
   world.hold = (b, x, q) => {
     b.held = b.sleep = true; b.still = 0; b.v.fill(0); b.w.fill(0);
     b.x.set(x); b.px.set(x); b.ax.set(x); b.q.set(q); b.pq.set(q); b.aq.set(q); orient(b);
   };
+  world.move = (b, x, q, dt) => {
+    if (dt <= 1e-6) return world.hold(b, x, q);
+    const vx = (x[0] - b.x[0]) / dt, vy = (x[1] - b.x[1]) / dt, vz = (x[2] - b.x[2]) / dt;
+    const cq = b.q, sg = q[0] * cq[0] + q[1] * cq[1] + q[2] * cq[2] + q[3] * cq[3] < 0 ? -1 : 1;
+    const tw = q[0] * sg, tx = q[1] * sg, ty = q[2] * sg, tz = q[3] * sg;
+    const ew = tw * cq[0] + tx * cq[1] + ty * cq[2] + tz * cq[3];
+    const ex = tx * cq[0] - tw * cq[1] + tz * cq[2] - ty * cq[3];
+    const ey = ty * cq[0] - tz * cq[1] - tw * cq[2] + tx * cq[3];
+    const ez = tz * cq[0] + ty * cq[1] - tx * cq[2] - tw * cq[3];
+    const el = Math.hypot(ex, ey, ez), sc = (el > 1e-6 ? (2 * Math.atan2(el, Math.max(ew, 0))) / el : 0) / dt;
+    const wx = ex * sc, wy = ey * sc, wz = ez * sc;
+    if (Math.hypot(vx, vy, vz) + b.bound * Math.hypot(wx, wy, wz) < 0.5) return world.hold(b, x, q);
+    b.held = true; b.sleep = false; b.still = 0; b.moved = true;
+    b.v.set([vx, vy, vz]); b.w.set([wx, wy, wz]);
+  };
   // Gone: what rested on it wakes, and falls; the last step's contacts go (the ids they name have moved).
-  world.remove = (b) => { const i = bodies.indexOf(b); if (i < 0) return; bodies.splice(i, 1); reindex(); nc = 0; for (const o of bodies) if (Math.hypot(o.x[0] - b.x[0], o.x[1] - b.x[1], o.x[2] - b.x[2]) < o.bound + b.bound + 2) wake(o); };
+  world.remove = (b) => { const i = bodies.indexOf(b); if (i < 0) return; bodies.splice(i, 1); reindex(); nc = 0; for (const o of bodies) if (!o.held && Math.hypot(o.x[0] - b.x[0], o.x[1] - b.x[1], o.x[2] - b.x[2]) < o.bound + b.bound + 2) wake(o); };
   // Velocities live side by side (the solver's hot loop reads them); each body's v and w are views into them.
   // Ids follow too, and so what each point touched last step (a gone body: -2, nothing's id).
   function reindex() {
@@ -164,12 +159,11 @@ export function createWorld({ hz = 240, iters = 4, pushIters = 2 } = {}): World 
 
   // Fixed steps up to time t; poses in between are interpolated (alpha).
   world.advance = (t) => {
-    for (const b of bodies) b.moved = !b.sleep;
+    for (const b of bodies) { b.moved = !b.sleep; b.hitJ = 0; }
     let k = 0;
-    while (time + h <= t + 1e-9 && k++ < 240) { step(); time += h; world.stepped?.(); }
+    while (time + h <= t + 1e-9 && k++ < 240) { step(); time += h; }
     if (time + h <= t) time = t - h * 0.999; // far behind (a hidden tab): the backlog is dropped, not caught up
     alpha = Math.min(1, Math.max(0, (t - time) / h));
-    for (const b of bodies) if (b.moved && b.render) b.render(b);
   };
   // The interpolated pose: position (3) and rotation (9, row major, body to world).
   world.pose = (b, pos, rot) => {
@@ -189,16 +183,25 @@ export function createWorld({ hz = 240, iters = 4, pushIters = 2 } = {}): World 
       fn(b, cp, cn);
     }
   };
-  const SV = 29;
-  world.save = () => {
-    const s = new Float64Array(2 + bodies.length * SV); s[0] = time; s[1] = alpha;
-    bodies.forEach((b, i) => { const o = 2 + i * SV; s.set(b.x, o); s.set(b.v, o + 3); s.set(b.w, o + 6); s.set(b.q, o + 9); s.set(b.px, o + 13); s.set(b.pq, o + 16); s[o + 20] = b.sleep ? 1 + Number(b.held) : 0; s[o + 21] = b.still; s.set(b.ax, o + 22); s.set(b.aq, o + 25); });
-    return s;
-  };
-  world.load = (s) => {
-    time = s[0]; alpha = s[1]; stepN += 2; // warm starts from before are stale
-    bodies.forEach((b, i) => { const o = 2 + i * SV; b.x.set(s.subarray(o, o + 3)); b.v.set(s.subarray(o + 3, o + 6)); b.w.set(s.subarray(o + 6, o + 9)); b.q.set(s.subarray(o + 9, o + 13)); b.px.set(s.subarray(o + 13, o + 16)); b.pq.set(s.subarray(o + 16, o + 20)); b.sleep = s[o + 20] > 0; b.held = s[o + 20] > 1; b.still = s[o + 21]; b.ax.set(s.subarray(o + 22, o + 25)); b.aq.set(s.subarray(o + 25, o + 29)); orient(b); });
-  };
+  function applyGrab(b: Body) {
+    const g = b.grab!, R = b.R, o = b.id * V;
+    const lx = g[0], ly = g[1], lz = g[2];
+    const rx = R[0] * lx + R[1] * ly + R[2] * lz, ry = R[3] * lx + R[4] * ly + R[5] * lz, rz = R[6] * lx + R[7] * ly + R[8] * lz;
+    const vx = vel[o], vy = vel[o + 1], vz = vel[o + 2], wx = vel[o + 3], wy = vel[o + 4], wz = vel[o + 5];
+    const vpx = vx + wy * rz - wz * ry, vpy = vy + wz * rx - wx * rz, vpz = vz + wx * ry - wy * rx;
+    const mEff = 1 + ((rx * rx + ry * ry) * b.Iw[8]) / b.im;
+    const ax = ((g[3] - (b.x[0] + rx)) * 820 - vpx * 56) / mEff;
+    const ay = ((g[4] - (b.x[1] + ry)) * 820 - vpy * 56) / mEff;
+    const az = (g[5] - (b.x[2] + rz)) * 620 + world.g - vpz * 48;
+    vel[o] += ax * h; vel[o + 1] += ay * h; vel[o + 2] += az * h;
+    // Newtonian r x F yaw torque around the pinched point + gentle finger level-restoring bank.
+    const tz = (rx * ay - ry * ax) / b.im;
+    vel[o + 5] = (wz + b.Iw[8] * tz * h) * Math.exp(-10 * h);
+    const sgn = R[8] < 0 ? -1 : 1, bank = Math.min(1, Math.max(0, (g[5] - 2.5) * 0.1)) * 0.00022;
+    const ntx = Math.max(-0.14, Math.min(0.14, -vx * bank)), nty = Math.max(-0.14, Math.min(0.14, -vy * bank));
+    vel[o + 3] += ((sgn * R[5] - nty) * 340 - wx * 34) * h;
+    vel[o + 4] += ((ntx - sgn * R[2]) * 340 - wy * 34) * h;
+  }
 
   function step() {
     stepN++;
@@ -206,25 +209,29 @@ export function createWorld({ hz = 240, iters = 4, pushIters = 2 } = {}): World 
     S.prepare(time);
     for (const b of bodies) {
       b.px.set(b.x); b.pq.set(b.q);
+      if (b.grab && !b.held) { wake(b); b.moved = true; }
       if (b.sleep) { if (b.held || !S.moving(b.x[0], b.x[1], b.bound)) continue; wake(b); b.moved = true; } // the paper moves under it
       const o = b.id * V;
-      vel[o + 2] -= world.g * h;
+      if (!b.held) vel[o + 2] -= world.g * h;
       vel.fill(0, o + 6, o + 12);
-      b.touch = false;
+      if (b.grab && !b.held) applyGrab(b);
     }
+    world.forces?.(h);
+    for (const b of bodies) if (!b.sleep) b.touch = false;
     nc = 0;
-    for (const b of bodies) if (!b.sleep) surfaceContacts(b, S);
+    for (const b of bodies) if (!b.sleep && !b.held) surfaceContacts(b, S);
     if (bodies.length > 1) pairs();
     solve();
     for (const b of bodies) {
       if (b.sleep) continue;
       const o = b.id * V, q = b.q;
-      if (b.touch) for (let i = 3; i < 6; i++) vel[o + i] *= b.keep;
+      if (b.touch && !b.held) for (let i = 3; i < 6; i++) vel[o + i] *= b.keep;
       for (let i = 0; i < 3; i++) b.x[i] += (vel[o + i] + vel[o + 6 + i]) * h;
       const wx = (vel[o + 3] + vel[o + 9]) * h * 0.5, wy = (vel[o + 4] + vel[o + 10]) * h * 0.5, wz = (vel[o + 5] + vel[o + 11]) * h * 0.5;
       const a = q[0] - wx * q[1] - wy * q[2] - wz * q[3], x = q[1] + wx * q[0] + wy * q[3] - wz * q[2], y = q[2] - wx * q[3] + wy * q[0] + wz * q[1], z = q[3] + wx * q[2] - wy * q[1] + wz * q[0];
       const l = Math.sqrt(a * a + x * x + y * y + z * z); q[0] = a / l; q[1] = x / l; q[2] = y / l; q[3] = z / l;
       orient(b);
+      if (b.held) continue;
       // Still while it touches something and stays within REST px (its rim's travel included) of where it came to rest:
       // a pile's jitter never adds up to that.
       const A = b.ax, Q = b.aq, dq = Math.abs(q[0] * Q[0] + q[1] * Q[1] + q[2] * Q[2] + q[3] * Q[3]);
@@ -233,8 +240,8 @@ export function createWorld({ hz = 240, iters = 4, pushIters = 2 } = {}): World 
     }
     // Asleep once it has been still a moment, and so has everything awake it touches (a pile sleeps together, so nothing
     // settles onto one asleep); then it costs nothing until something moves it.
-    for (let c = 0; c < nc; c++) { const a = bodies[ci[c * 4]], b = ci[c * 4 + 1]; if (b >= 0 && Math.min(a.still, bodies[b].still) <= NAP) a.still = bodies[b].still = Math.min(a.still, bodies[b].still, NAP); }
-    for (const b of bodies) if (!b.sleep && b.still > NAP && !S.moving(b.x[0], b.x[1], b.bound)) { b.sleep = true; vel.fill(0, b.id * V, b.id * V + 6); }
+    for (let c = 0; c < nc; c++) { const a = bodies[ci[c * 4]], b = ci[c * 4 + 1]; if (b >= 0 && !a.held && !bodies[b].held && Math.min(a.still, bodies[b].still) <= NAP) a.still = bodies[b].still = Math.min(a.still, bodies[b].still, NAP); }
+    for (const b of bodies) if (!b.sleep && !b.held && b.still > NAP && !S.moving(b.x[0], b.x[1], b.bound)) { b.sleep = true; vel.fill(0, b.id * V, b.id * V + 6); }
   }
   function orient(b: Body) {
     const q = b.q; qmat(q[0], q[1], q[2], q[3], b.R);
@@ -251,24 +258,25 @@ export function createWorld({ hz = 240, iters = 4, pushIters = 2 } = {}): World 
   function surfaceContacts(b: Body, S: Surface) {
     const top = S.top, R = b.R, P = b.points, x = b.x, o = b.id * V;
     const vx0 = vel[o], vy0 = vel[o + 1], vz0 = vel[o + 2], wx = vel[o + 3], wy = vel[o + 4], wz = vel[o + 5];
-    const fast = (Math.max(0, -vz0) + S.speed + b.bound * Math.sqrt(wx * wx + wy * wy + wz * wz)) * h + 1; // as far as anything can close in a step
-    if (x[2] - b.bound > top + fast) return;
+    const wSpin = Math.hypot(wx, wy), rotPad = Math.min(4, b.bound * wSpin * h);
+    const fast = (Math.sqrt(vx0 * vx0 + vy0 * vy0 + vz0 * vz0) + S.speed + b.bound * Math.sqrt(wx * wx + wy * wy + wz * wz)) * h + 1;
+    if (x[2] - b.bound > top + fast + rotPad) return;
     pick.fill(-1);
     for (let i = 0; i < b.n; i++) {
       const lx = P[i * 3], ly = P[i * 3 + 1], lz = P[i * 3 + 2];
       const rz = R[6] * lx + R[7] * ly + R[8] * lz, pz = x[2] + rz;
-      if (pz > top + fast) continue;
+      if (pz > top + fast + rotPad) continue;
       const rx = R[0] * lx + R[1] * ly + R[2] * lz, ry = R[3] * lx + R[4] * ly + R[5] * lz;
-      so[0] = x[0] + rx; so[1] = x[1] + ry; S.at(so, false, pz + fast);
-      const nx = so[1], ny = so[2], nz = so[3], gap = (pz - so[0]) * nz;
-      if (gap > fast) continue;
+      so[0] = x[0] + rx; so[1] = x[1] + ry; so[2] = pz; S.hit(so, false, fast);
+      const gap = so[0], nx = so[1], ny = so[2], nz = so[3];
+      if (gap > fast + rotPad) continue;
       const vn = (vx0 + wy * rz - wz * ry) * nx + (vy0 + wz * rx - wx * rz) * ny + (vz0 + wx * ry - wy * rx) * nz;
-      if (gap > Math.max(0, -vn) * h + S.speed * h + 0.5) continue;
+      if (gap > Math.max(0, -vn) * h + S.speed * h + 0.5 + rotPad) continue;
       cd[0] = rx; cd[1] = ry; cd[2] = rz; cd[3] = nx; cd[4] = ny; cd[5] = nz; cd[6] = -gap; keep(i);
     }
     for (let k = 0; k < SEC; k++) if (pick[k] >= 0) {
       const p = k * 6;
-      so[0] = x[0] + pk[p]; so[1] = x[1] + pk[p + 1]; S.at(so, true, x[2] + pk[p + 2] + fast);
+      so[0] = x[0] + pk[p]; so[1] = x[1] + pk[p + 1]; so[2] = x[2] + pk[p + 2]; S.hit(so, true, fast);
       emit(b, null, k);
     }
   }
@@ -299,7 +307,8 @@ export function createWorld({ hz = 240, iters = 4, pushIters = 2 } = {}): World 
       for (let j = i + 1; j < order.length; j++) {
         const B = bodies[order[j]];
         if (lo(B) > hi) break;
-        if (A.sleep && B.sleep) continue;
+        if ((A.sleep && B.sleep) || (A.held && B.held)) continue;
+        if (A.noPair || B.noPair || A.ignore === B || B.ignore === A) continue;
         const m = A.reach + B.reach, r = A.bound + B.bound + 1 + m;
         if ((A.x[0] - B.x[0]) ** 2 + (A.x[1] - B.x[1]) ** 2 + (A.x[2] - B.x[2]) ** 2 > r * r) continue;
         if (B.sdf) pointsInto(A, B, m);
@@ -309,19 +318,33 @@ export function createWorld({ hz = 240, iters = 4, pushIters = 2 } = {}): World 
   }
   const lo = (b: Body) => b.x[0] - b.bound - b.reach; // where its sweep along x begins
   function pointsInto(A: Body, B: Body, m: number) {
-    const RA = A.R, RB = B.R, P = A.points, r2 = (B.bound + 1 + m) ** 2;
+    const RA = A.R, RB = B.R, P = A.points, r2 = (B.bound + 3 + m) ** 2;
+    const oA = A.id * V, oB = B.id * V;
+    const vAx = vel[oA], vAy = vel[oA + 1], vAz = vel[oA + 2], wAx = vel[oA + 3], wAy = vel[oA + 4], wAz = vel[oA + 5];
+    const vBx = vel[oB], vBy = vel[oB + 1], vBz = vel[oB + 2], wBx = vel[oB + 3], wBy = vel[oB + 4], wBz = vel[oB + 5];
     pick.fill(-1);
     for (let i = 0; i < A.n; i++) {
       const lx = P[i * 3], ly = P[i * 3 + 1], lz = P[i * 3 + 2];
       const rx = RA[0] * lx + RA[1] * ly + RA[2] * lz, ry = RA[3] * lx + RA[4] * ly + RA[5] * lz, rz = RA[6] * lx + RA[7] * ly + RA[8] * lz;
       const dx = A.x[0] + rx - B.x[0], dy = A.x[1] + ry - B.x[1], dz = A.x[2] + rz - B.x[2];
       if (dx * dx + dy * dy + dz * dz > r2) continue;
-      sn[0] = RB[0] * dx + RB[3] * dy + RB[6] * dz; sn[1] = RB[1] * dx + RB[4] * dy + RB[7] * dz; sn[2] = RB[2] * dx + RB[5] * dy + RB[8] * dz; // in B's frame
-      sn[3] = A.wstep[i] === stepN - 1 && A.wid[i] === B.id ? A.wside[i] : 0;
-      B.sdf!(sn); // pairs() only calls this when B has one
+      sn[0] = RB[0] * dx + RB[3] * dy + RB[6] * dz; sn[1] = RB[1] * dx + RB[4] * dy + RB[7] * dz; sn[2] = RB[2] * dx + RB[5] * dy + RB[8] * dz;
+      const prev = A.wstep[i] >= stepN - 2 && A.wid[i] === B.id ? A.wside[i] : 0;
+      sn[3] = prev;
+      if (!prev) {
+        const rvx = (vAx + wAy * rz - wAz * ry) - (vBx + wBy * dz - wBz * dy);
+        const rvy = (vAy + wAz * rx - wAx * rz) - (vBy + wBz * dx - wBx * dz);
+        const rvz = (vAz + wAx * ry - wAy * rx) - (vBz + wBx * dy - wBy * dx);
+        sn[4] = -(RB[2] * rvx + RB[5] * rvy + RB[8] * rvz) * h;
+      } else sn[4] = 0;
+      B.sdf!(sn);
       const dist = sn[3];
+      if (dist < 2.5 + m) { A.wstep[i] = stepN; A.wid[i] = B.id; A.wside[i] = sn[4] || 1; }
       if (dist > 0.5 + m) continue;
-      if (A.sleep) { if (dist < -0.25 && !A.held) { wake(A); A.moved = true; return; } continue; } // pressed into: it wakes, and is pushed out from the next step
+      if (A.sleep && !A.held) {
+        if (dist > 0.08) continue;
+        wake(A); A.moved = true;
+      }
       cd[0] = rx; cd[1] = ry; cd[2] = rz; cd[6] = -dist;
       cd[3] = RB[0] * sn[0] + RB[1] * sn[1] + RB[2] * sn[2]; cd[4] = RB[3] * sn[0] + RB[4] * sn[1] + RB[5] * sn[2]; cd[5] = RB[6] * sn[0] + RB[7] * sn[1] + RB[8] * sn[2];
       keep(i);
@@ -331,11 +354,16 @@ export function createWorld({ hz = 240, iters = 4, pushIters = 2 } = {}): World 
   // One contact: A's picked point k pushed along its normal, out of B (null: the surface, moving at so[4..6] there).
   function emit(A: Body, B: Body | null, k: number) {
     if (nc >= MAXC) return;
-    const o = nc * CF, p = k * 6, i = pick[k], asleep = B && B.sleep, live = B && !B.sleep;
+    const p = k * 6;
+    if (B && B.sleep && !B.held && (A.held || pd[k] > 0.02)) { wake(B); B.moved = true; }
+    const o = nc * CF, i = pick[k], asleep = B && B.sleep && !B.held, live = B && !B.sleep;
+    const imA = A.held ? 0 : A.im, imB = live && !B!.held ? B!.im : 0;
+    if (imA + imB <= 0) return;
     ci[nc * 4] = A.id; ci[nc * 4 + 1] = live ? B.id : -1; ci[nc * 4 + 2] = i; ci[nc * 4 + 3] = B ? B.id : -1;
     for (let j = 0; j < 3; j++) { cf[o + j] = pk[p + j]; cf[o + 3 + j] = live ? A.x[j] + pk[p + j] - B.x[j] : 0; }
     cf[o + 6] = pd[k]; cf[o + 12] = B ? 0 : so[4]; cf[o + 13] = B ? 0 : so[5]; cf[o + 14] = B ? 0 : so[6];
-    cf[o + 15] = A.im; cf[o + 16] = live ? B.im : 0; cf[o + 17] = B ? Math.sqrt(A.friction * B.friction) : A.friction;
+    cf[o + 15] = imA; cf[o + 16] = imB;
+    cf[o + 17] = B ? Math.sqrt((A.pairFriction ?? A.friction) * (B.pairFriction ?? B.friction)) : A.friction;
     const nx = pk[p + 3], ny = pk[p + 4], nz = pk[p + 5];
     // Tangents by one fixed rule from the normal, so warm-started friction lines up step to step.
     let tx, ty, tz;
@@ -353,16 +381,25 @@ export function createWorld({ hz = 240, iters = 4, pushIters = 2 } = {}): World 
     ia = A.id * V; ib = live ? B.id * V : -1;
     closing(o);
     const vn = RV[0], e = B ? Math.max(A.bounce, B.bounce) : A.bounce;
+    if (B && vn < -2 * world.g * h) {
+      const denom = imA + imB;
+      if (denom > 0) {
+        const wx = A.px[0] + cf[o], wy = A.px[1] + cf[o + 1], wz = A.px[2] + cf[o + 2];
+        const jA = A.held ? -vn : -vn * (imA / denom), jB = B.held ? -vn : -vn * (imB / denom);
+        if (jA > A.hitJ) { A.hitJ = jA; A.hitAt[0] = wx; A.hitAt[1] = wy; A.hitAt[2] = wz; }
+        if (jB > B.hitJ) { B.hitJ = jB; B.hitAt[0] = wx; B.hitAt[1] = wy; B.hitAt[2] = wz; }
+      }
+    }
     cf[o + 7] = Math.max(vn < -2 * world.g * h && vn * h < pd[k] + 0.5 ? -e * vn : 0, pd[k] < 0 ? pd[k] / h : 0);
-    if (asleep && vn < -20 - world.g * h) wake(B); // knocked: it moves from the next step
+    if (asleep && vn < -10 - world.g * h) wake(B!);
     A.touch = true; if (B) B.touch = true;
     nc++;
   }
   // Row q of contact o (its direction d in cf[q..q+2]): ra x d, rb x d, I (r x d) for each, and 1 / its effective mass.
   function row(o: number, q: number, A: Body, B: Body | null) {
-    cf[q + 15] = A.im;
-    arm(q, q + 3, q + 9, o, A.Iw);
-    if (B) { cf[q + 15] += B.im; arm(q, q + 6, q + 12, o + 3, B.Iw); }
+    cf[q + 15] = A.held ? 0 : A.im;
+    if (!A.held) arm(q, q + 3, q + 9, o, A.Iw); else for (let j = 3; j < 6; j++) cf[q + j] = cf[q + j + 6] = 0;
+    if (B && !B.held) { cf[q + 15] += B.im; arm(q, q + 6, q + 12, o + 3, B.Iw); }
     else for (let j = 6; j < 9; j++) cf[q + j] = cf[q + j + 6] = 0;
     cf[q + 15] = 1 / cf[q + 15];
   }
@@ -383,7 +420,7 @@ export function createWorld({ hz = 240, iters = 4, pushIters = 2 } = {}): World 
     let s = cf[q] * vel[a] + cf[q + 1] * vel[a + 1] + cf[q + 2] * vel[a + 2] + cf[q + 3] * vel[a + 3] + cf[q + 4] * vel[a + 4] + cf[q + 5] * vel[a + 5];
     if (ib >= 0) { const b = ib + push; s -= cf[q] * vel[b] + cf[q + 1] * vel[b + 1] + cf[q + 2] * vel[b + 2] + cf[q + 6] * vel[b + 3] + cf[q + 7] * vel[b + 4] + cf[q + 8] * vel[b + 5]; }
     else if (!push) s -= cf[q] * cf[o + 12] + cf[q + 1] * cf[o + 13] + cf[q + 2] * cf[o + 14];
-    let l = cf[at] - cf[q + 15] * (s - (r === 0 ? cf[o + 7] : r === 3 ? (0.2 / h) * Math.max(0, cf[o + 6] - 0.05) : 0));
+    let l = cf[at] - cf[q + 15] * (s - (r === 0 ? cf[o + 7] : r === 3 ? ((ib < 0 ? 0.65 : 0.3) / h) * Math.max(0, cf[o + 6] - (ib < 0 ? 0.005 : 0.03)) : 0));
     if (r === 0 || r === 3) l = Math.max(0, l);
     else { const lim = cf[o + 17] * cf[o + 8]; l = Math.max(-lim, Math.min(lim, l)); }
     const dl = l - cf[at];
@@ -420,9 +457,8 @@ export function createWorld({ hz = 240, iters = 4, pushIters = 2 } = {}): World 
     for (let it = 0; it < iters; it++) for (let c = 0; c < nc; c++) { use(c); const o = c * CF; solveRow(o, 0); solveRow(o, 1); solveRow(o, 2); }
     for (let it = 0; it < pushIters; it++) for (let c = 0; c < nc; c++) { use(c); solveRow(c * CF, 3); } // overlap pushed apart, adding no speed
     for (let c = 0; c < nc; c++) { // kept for the next step's warm start
-      const o = c * CF, A = bodies[ci[c * 4]], i = ci[c * 4 + 2], B = ci[c * 4 + 3] >= 0 ? bodies[ci[c * 4 + 3]].R : null;
+      const o = c * CF, A = bodies[ci[c * 4]], i = ci[c * 4 + 2];
       A.wstep[i] = stepN; A.wid[i] = ci[c * 4 + 3];
-      if (B) A.wside[i] = Math.sign(B[2] * cf[o + ROW] + B[5] * cf[o + ROW + 1] + B[8] * cf[o + ROW + 2]);
       for (let r = 0; r < 3; r++) A.warm[i * 3 + r] = cf[o + 8 + r];
     }
   }
@@ -430,23 +466,66 @@ export function createWorld({ hz = 240, iters = 4, pushIters = 2 } = {}): World 
 }
 
 // ---------- shapes ----------
-// A solid box W x H x D (along its x, y, z): contact points on a grid over its faces (no further apart than spacing),
-// its signed distance, its bound, and its inertia for a mass.
-export function boxShape(W: number, H: number, D: number, spacing: number): Shape {
+function slabSdf(x: number, y: number, z: number, hx: number, hy: number, hz: number, prev: number, dzOff: number, out: Float64Array) {
+  const sz = prev ? Math.sign(prev) : (z + dzOff) < 0 ? -1 : 1;
+  const faceLock = prev === 1 || prev === -1;
+  const qx = Math.abs(x) - hx, qy = Math.abs(y) - hy, qz = (!faceLock && Math.abs(prev) === 2 ? Math.abs(z) : sz * z) - hz;
+  const mx = Math.max(qx, 0), my = Math.max(qy, 0), mz = Math.max(qz, 0), d = Math.sqrt(mx * mx + my * my + mz * mz);
+  if (d > 0) {
+    out[0] = (mx / d) * (Math.sign(x) || 1); out[1] = (my / d) * (Math.sign(y) || 1); out[2] = (mz / d) * sz; out[3] = d;
+    out[4] = faceLock ? sz : mz >= Math.max(mx, my) * 0.35 || (Math.max(qx, qy) <= 0 && qz > -0.2) ? sz : 2 * sz;
+    return;
+  }
+  out[0] = out[1] = out[2] = 0;
+  if (faceLock || qz >= Math.max(qx, qy) || (!prev && qz > -0.25 * hz)) {
+    out[2] = sz; out[3] = sz * z - hz; out[4] = sz;
+    return;
+  }
+  if (qx >= qy) out[0] = Math.sign(x) || 1;
+  else out[1] = Math.sign(y) || 1;
+  out[3] = Math.max(qx, qy); out[4] = 2 * sz;
+}
+
+// A solid box W x H x D: contact points on a grid over its faces, its signed distance, bound, and inertia.
+export function boxShape(W: number, H: number, D: number, spacing: number, yOff = 0): Shape {
   const hx = W / 2, hy = H / 2, hz = D / 2, pts: number[] = [];
   const grid = (a: number) => { const n = Math.max(1, Math.ceil(a / spacing)); return Array.from({ length: n + 1 }, (_, i) => -a / 2 + (a * i) / n); };
-  const gx = grid(W), gy = grid(H), gz = grid(D), add = (x: number, y: number, z: number) => pts.push(x, y, z);
+  const gx = grid(W), gy = grid(H), gz = grid(D), add = (x: number, y: number, z: number) => pts.push(x, y + yOff, z);
   for (const x of gx) for (const y of gy) { add(x, y, -hz); add(x, y, hz); }
   for (const x of gx) for (const z of gz.slice(1, -1)) { add(x, -hy, z); add(x, hy, z); }
   for (const y of gy.slice(1, -1)) for (const z of gz.slice(1, -1)) { add(-hx, y, z); add(hx, y, z); }
+  const sdf = (n: Float64Array) => slabSdf(n[0], n[1] - yOff, n[2], hx, hy, hz, n[3], n[4] || 0, n);
+  return { points: Float64Array.from(pts), sdf, bound: Math.hypot(hx, Math.abs(yOff) + hy, hz), inertia: (m: number): [number, number, number] => [(m * (H * H + D * D)) / 12, (m * (W * W + D * D)) / 12, (m * (W * W + H * H)) / 12] };
+}
+
+// A 5-wall hollow card box W x H x D open at its -X mouth (closed by its lid when closed() is true; unfolded lid slab when open).
+export function hollowBoxShape(W: number, H: number, D: number, spacing: number, closed: () => boolean, lidReach = 0): Shape {
+  const base = boxShape(W, H, D, spacing), hx = W / 2, hy = H / 2, hz = D / 2, tw = 1.2, pts: number[] = [];
+  for (let i = 0; i < base.points.length; i += 3) {
+    const x = base.points[i], y = base.points[i + 1], z = base.points[i + 2];
+    if (x > -hx + 1e-3 || Math.abs(y) > hy - 1e-3 || Math.abs(z) > hz - 1e-3) pts.push(x, y, z);
+  }
+  const walls: [number, number, number, number, number, number][] = [
+    [0, 0, -hz + tw, hx, hy, tw], [0, 0, hz - tw, hx, hy, tw], [hx - tw, 0, 0, tw, hy, hz],
+    [0, -hy + tw, 0, hx, tw, hz], [0, hy - tw, 0, hx, tw, hz], [-hx + tw, 0, 0, tw, hy, hz],
+  ];
+  const openLid: [number, number, number, number, number, number] | null = lidReach > 0 ? [-hx - 0.5 * lidReach, 0, -hz + tw, 0.5 * lidReach, hy, tw] : null;
+  const tmp = new Float64Array(5);
   const sdf = (n: Float64Array) => {
-    const x = n[0], y = n[1], z = n[2], qx = Math.abs(x) - hx, qy = Math.abs(y) - hy, qz = Math.abs(z) - hz, mx = Math.max(qx, 0), my = Math.max(qy, 0), mz = Math.max(qz, 0), out = Math.sqrt(mx * mx + my * my + mz * mz);
-    if (out > 0) { n[0] = (mx / out) * Math.sign(x); n[1] = (my / out) * Math.sign(y); n[2] = (mz / out) * Math.sign(z); n[3] = out; return; }
-    n[0] = n[1] = n[2] = 0;
-    if (qx >= qy && qx >= qz) n[0] = Math.sign(x) || 1; else if (qy >= qz) n[1] = Math.sign(y) || 1; else n[2] = Math.sign(z) || 1;
-    n[3] = Math.max(qx, qy, qz);
+    const x = n[0], y = n[1], z = n[2], isClosed = closed(), cnt = isClosed ? 6 : 5;
+    let best = Infinity, nx = 0, ny = 0, nz = 1;
+    for (let i = 0; i < cnt; i++) {
+      const w = walls[i];
+      slabSdf(x - w[0], y - w[1], z - w[2], w[3], w[4], w[5], 0, 0, tmp);
+      if (tmp[3] < best) { best = tmp[3]; nx = tmp[0]; ny = tmp[1]; nz = tmp[2]; }
+    }
+    if (!isClosed && openLid) {
+      slabSdf(x - openLid[0], y - openLid[1], z - openLid[2], openLid[3], openLid[4], openLid[5], 0, 0, tmp);
+      if (tmp[3] < best) { best = tmp[3]; nx = tmp[0]; ny = tmp[1]; nz = tmp[2]; }
+    }
+    n[0] = nx; n[1] = ny; n[2] = nz; n[3] = best; n[4] = 0;
   };
-  return { points: Float64Array.from(pts), sdf, bound: Math.hypot(hx, hy, hz), inertia: (m: number): [number, number, number] => [(m * (H * H + D * D)) / 12, (m * (W * W + D * D)) / 12, (m * (W * W + H * H)) / 12] };
+  return { points: Float64Array.from(pts), sdf, bound: Math.hypot(hx + lidReach, hy, hz), inertia: base.inertia };
 }
 
 function qmat(w: number, x: number, y: number, z: number, m: Float64Array) {
