@@ -13,7 +13,7 @@ const { sources, placeDom, setHover, chain, writeUniforms, CARD0, CARD_VEC4, U, 
 async function probeFade(key: string, maxFrames = 20) {
   const s = sources.find((x) => x.key === key)!; // the verification script names a card that exists
   desk.probeKey = key;
-  s.rot = 0; s.sway = 0; placeDom(s);
+  s.rot = 0; placeDom(s);
   setHover(s, true);
   const bgra = desk.gpu!.format.startsWith('bgra');
   const raf = () => new Promise(requestAnimationFrame);
@@ -30,11 +30,15 @@ async function probeFade(key: string, maxFrames = 20) {
     await raf();
     pl.fading = true; pl.fade = f / maxFrames;
     writeUniforms(desk.gpu!);
-    const o = (CARD0 + s.id * CARD_VEC4) * 4, inv = [U[o], U[o + 1], U[o + 2], U[o + 4], U[o + 5], U[o + 6], U[o + 8], U[o + 9], U[o + 10]];
-    const half = [U[o + 12], U[o + 13]], media = U.slice(o + 28, o + 32), vu = U.slice(VU_OFF, VU_OFF + 4), fade = U[34], q = U[27];
-    // Media rect on screen (device px), shrunk so card edges and bilinear borders stay out of it.
-    const dev = desk.shared!.dev, mx0 = Math.ceil((s.x - cam.x - s.w / 2 + s.media!.x + 6) * dev), my0 = Math.ceil((s.y - s.h / 2 + s.media!.y + 6) * dev);
-    const mw = Math.floor((s.media!.w - 12) * dev), mh = Math.floor((s.media!.h - 12) * dev), bpr = Math.ceil((mw * 4) / 256) * 256;
+    const o = (CARD0 + s.id * CARD_VEC4) * 4;
+    const hd = U[o + 10], media = U.slice(o + 16, o + 20), cx = U[o + 43], cy = U[o + 47], cz = U[o + 51];
+    const zTop = cz + hd, eyeX = U[37], eyeY = U[38], F = U[39], sc = F / Math.max(F - zTop, 40);
+    const vu = U.slice(VU_OFF, VU_OFF + 4), fade = U[34];
+    // Media rect on screen (device px) under unified 3D camera, shrunk so card edges and bilinear borders stay out of it.
+    const dev = desk.shared!.dev;
+    const projX = (wx: number) => eyeX + (wx - eyeX) * sc, projY = (wy: number) => eyeY + (wy - eyeY) * sc;
+    const mx0 = Math.ceil(projX(cx + (media[0] - 0.5) * s.w + 6) * dev), my0 = Math.ceil(projY(cy + (media[1] - 0.5) * s.h + 6) * dev);
+    const mw = Math.floor(((media[2] - media[0]) * s.w - 12) * sc * dev), mh = Math.floor(((media[3] - media[1]) * s.h - 12) * sc * dev), bpr = Math.ceil((mw * 4) / 256) * 256;
     const buf = desk.gpu!.device.createBuffer({ size: bpr * mh, usage: 0x01 | 0x08 });
     const enc = desk.gpu!.device.createCommandEncoder();
     encodeRender(enc, target.createView());
@@ -47,15 +51,17 @@ async function probeFade(key: string, maxFrames = 20) {
     let bad = 0, worst = 0, n = 0;
     const exp = new Uint8ClampedArray(mw * mh * 4), badMap = new Uint8ClampedArray(mw * mh * 4);
     for (let y = 0; y < mh; y += 2) for (let x = 0; x < mw; x += 2) {
-      const px = (mx0 + x + 0.5 + (cam.x - desk.sim!.origin) * dev) * q, py = (my0 + y + 0.5) * q;
-      const hz = inv[6] * px + inv[7] * py + inv[8], lx = (inv[0] * px + inv[1] * py + inv[2]) / hz, ly = (inv[3] * px + inv[4] * py + inv[5]) / hz;
-      const ux = lx / (2 * half[0]) + 0.5, uy = ly / (2 * half[1]) + 0.5;
+      const wx = eyeX + ((mx0 + x + 0.5) / dev - eyeX) / sc, wy = eyeY + ((my0 + y + 0.5) / dev - eyeY) / sc;
+      const ux = (wx - cx) / s.w + 0.5, uy = (wy - cy) / s.h + 0.5;
       const vx = vu[0] + ((ux - media[0]) / (media[2] - media[0])) * vu[2], vy = vu[1] + ((uy - media[1]) / (media[3] - media[1])) * vu[3];
       for (let ch = 0; ch < 3; ch++) {
         let lo = 255, hi = 0;
         for (const g of fade > 0 ? [ga, gb] : [ga]) {
-          const sx = Math.min(g.w - 2, Math.max(0, Math.floor(vx * g.w - 0.5))), sy = Math.min(g.h - 2, Math.max(0, Math.floor(vy * g.h - 0.5)));
-          for (const [dx, dy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) { const v = g.d[((sy + dy) * g.w + sx + dx) * 4 + ch]; lo = Math.min(lo, v); hi = Math.max(hi, v); }
+          const sx = Math.floor(vx * g.w - 0.5), sy = Math.floor(vy * g.h - 0.5);
+          for (let dy = -1; dy <= 2; dy++) for (let dx = -1; dx <= 2; dx++) {
+            const cx2 = Math.min(g.w - 1, Math.max(0, sx + dx)), cy2 = Math.min(g.h - 1, Math.max(0, sy + dy));
+            const v = g.d[(cy2 * g.w + cx2) * 4 + ch]; lo = Math.min(lo, v); hi = Math.max(hi, v);
+          }
         }
         const v = out[y * bpr + x * 4 + (bgra ? 2 - ch : ch)];
         const err = Math.max(lo * 0.97 - 3 - v, v - (hi * 1.03 + 3), 0);
@@ -85,7 +91,7 @@ async function probeFade(key: string, maxFrames = 20) {
   setHover(s, false);
   return frames;
 }
-window.__j = { backsFit: () => sources.filter((x) => x.backEl).map((x) => { const d = design(x), n = backLayout(d).need; return [x.key, Math.round(d.h), Math.ceil(n), n <= d.h + 0.5]; }), Q, activeAgents: () => desk.sim && activeAgents(desk.sim), GROUPS, STYLE_PARAMS, probeFade, drawBack, drawCard, backLayout, view: () => desk.view, sim: () => desk.sim && { page: desk.sim.page, W: desk.sim.W, H: desk.sim.H, n: desk.sim.n, t: desk.sim.t, CW: desk.shared!.CW, dev: desk.shared!.dev, dpr: desk.sim.dpr }, turn: () => ({ ...turn }), door: () => door, sims: () => desk.sims.map((x) => ({ page: x.page, t: +x.t.toFixed(2), parity: x.parity, warm: x.warm })), STYLE, cam: () => cam, U: () => U, media: () => ({ src: desk.videoSrc?.key, mix: desk.videoMix, playing: desk.videoSrc?.player!.playing(), fade: desk.videoSrc?.player!.fade, i: desk.videoSrc?.player!.i, state: desk.videoSrc?.player!.state, t: desk.videoSrc && +desk.videoSrc.player!.a.currentTime.toFixed(2), clip: desk.videoSrc?.player!.a.currentSrc.split('/').pop() }), bootLog, bench: (n: number) => bench(n), drawFrom, flights, throws: () => sources.filter((s) => s.launch).map(({ key, region, launch: B, body }) => ({ key, region, t: desk.phys!.L?.t, C: B!.P.C.map(Math.round), end: desk.phys!.L?.end, out: !!B!.out, asleep: body!.sleep })), stats: () => ({ ...stats, t: clock.t, dpr: desk.view.dpr, n: desk.sim?.n, W: desk.sim?.W, H: desk.sim?.H }), sources, T,
-  chips: { drop: dropChip, world: chips, stats: () => ({ n: chips.bodies.length, awake: chips.bodies.filter((b) => !b.sleep && !b.frozen).length, bodies: chips.bodies.map((b) => ({ id: b.id, x: +b.x[0].toFixed(1), y: +b.x[1].toFixed(1), z: +b.x[2].toFixed(2), sleep: b.sleep, m: +(b.m / b.mass0).toFixed(3), feed: b.feed ? +(b.feed.v.reduce((a, v) => a + v, 0) / b.feed.v.length).toFixed(3) : null })) }) } };
+window.__j = { backsFit: () => sources.filter((x) => x.backEl).map((x) => { const d = design(x), n = backLayout(d).need; return [x.key, Math.round(d.h), Math.ceil(n), n <= d.h + 0.5]; }), Q, activeAgents: () => desk.sim && activeAgents(desk.sim), GROUPS, STYLE_PARAMS, probeFade, drawBack, drawCard, backLayout, view: () => desk.view, sim: () => desk.sim && { page: desk.sim.page, W: desk.sim.W, H: desk.sim.H, n: desk.sim.n, t: desk.sim.t, CW: desk.shared!.CW, dev: desk.shared!.dev, dpr: desk.sim.dpr }, turn: () => ({ ...turn }), door: () => door, sims: () => desk.sims.map((x) => ({ page: x.page, t: +x.t.toFixed(2), parity: x.parity, warm: x.warm })), STYLE, cam: () => cam, U: () => U, media: () => ({ src: desk.videoSrc?.key, mix: desk.videoMix, playing: desk.videoSrc?.player!.playing(), fade: desk.videoSrc?.player!.fade, i: desk.videoSrc?.player!.i, state: desk.videoSrc?.player!.state, t: desk.videoSrc && +desk.videoSrc.player!.a.currentTime.toFixed(2), clip: desk.videoSrc?.player!.a.currentSrc.split('/').pop() }), bootLog, bench: (n: number) => bench(n), drawFrom, flights, throws: () => sources.filter((s) => s.tossed && s.body).map(({ key, region, body, exit }) => ({ key, region, C: [...body!.x].map(Math.round), out: !!exit, asleep: body!.sleep })), stats: () => ({ ...stats, t: clock.t, dpr: desk.view.dpr, n: desk.sim?.n, W: desk.sim?.W, H: desk.sim?.H }), sources, T,
+  chips: { drop: dropChip, hit: desk.chipHit, world: chips, stats: () => ({ n: chips.bodies.length, awake: chips.bodies.filter((b) => !b.sleep && !b.frozen).length, bodies: chips.bodies.map((b) => ({ id: b.id, x: +b.x[0].toFixed(1), y: +b.x[1].toFixed(1), z: +b.x[2].toFixed(2), sleep: b.sleep, m: +(b.m / b.mass0).toFixed(3), feed: b.feed ? +(b.feed.v.reduce((a, v) => a + v, 0) / b.feed.v.length).toFixed(3) : null })) }) } };
 return {};
 }

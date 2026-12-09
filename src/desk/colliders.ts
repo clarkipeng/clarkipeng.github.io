@@ -5,19 +5,13 @@
 // stands things on (the page's top surface, as a mesh) and every body, from a camera that orbits the page as you drag in
 // it. Loaded only when switched on; returns its stop.
 import { currentDesk } from './state.ts';
-import type { Body } from './physics.ts';
-import type { Chips } from './chips.ts';
+import { EYE_F } from './tunables.ts';
 
-// The eyes that draw them (CSS px): above every card (uniforms.ts), its lean for the box (box.ts BOX3D.a), above the
-// chips (chip-render.ts LOOK.cam).
-const EYE = 1800, A = 0.4, CHIP_EYE = 1200;
-const GRID = 20, LEVELS = [0.5, 15, 40, 80]; // the paper: sample spacing; contour heights (CSS px)
-const FADE = 8; // frames a contact stays
-const MESH = 30; // the 3D view's mesh spacing (CSS px)
+const GRID = 20, LEVELS = [0.5, 15, 40, 80];
+const FADE = 8, MESH = 30;
 const AWAKE = '22,150,95', ASLEEP = '120,120,120', HIT = '255,90,30', PAPER = '60,110,210';
-type Eye = { x0: number; a: number; w: number }; // its page's left edge on the desk; its lean; its perspective eased in (-1: a chip's)
 
-export function showColliders(chips: Chips) {
+export function showColliders() {
   const desk = currentDesk(), cv = document.createElement('canvas'), gm = cv.getContext('2d')!, g = gm;
   cv.style.cssText = 'position:fixed;left:0;top:0;width:100vw;height:100vh;pointer-events:none;z-index:25';
   const iv = document.createElement('canvas'), gi = iv.getContext('2d')!; // the 3D view
@@ -26,14 +20,11 @@ export function showColliders(chips: Chips) {
   iv.onpointermove = (e) => { if (e.buttons) { yaw += e.movementX * 0.01; pitch = Math.min(1.5, Math.max(0, pitch - e.movementY * 0.01)); } };
   document.body.append(cv, iv);
   const io = new Float64Array(7), C = new Float64Array(3), R = new Float64Array(9);
-  const eyes = new Map<Body, Eye>(), hits: number[] = []; // hits: x, y, tick x, tick y, frame seen
+  const hits: number[] = [];
   let frameN = 0, seen = -1, zs = new Float64Array(0);
-  // A world point to the screen, as the eye that draws the body about C sees it.
-  const view = ({ x0, a, w }: Eye, x: number, y: number, z: number): [number, number] => {
-    const rx = x - C[0], ry = y - C[1], rz = z - C[2];
-    if (w < 0) { const q = CHIP_EYE / Math.max(CHIP_EYE - z, CHIP_EYE / 4); return [C[0] - x0 + q * rx, C[1] + q * ry]; }
-    const F = EYE - C[2], q = F / (F - w * rz);
-    return [C[0] - x0 + q * (rx + a * rz), C[1] + q * (ry - a * rz)];
+  const view = (x0: number, x: number, y: number, z: number): [number, number] => {
+    const [eyeX, eyeY] = desk.eyeOf(), q = EYE_F / Math.max(EYE_F - z, 40);
+    return [eyeX + (x - x0 - eyeX) * q, eyeY + (y - eyeY) * q];
   };
   // The paper's height on a coarse grid, then each level's contour (marching squares, one segment per crossed cell).
   const paper = (x0: number, sheet: { at(o: Float64Array): void }) => {
@@ -94,43 +85,36 @@ export function showColliders(chips: Chips) {
     if (iv.width !== iw * dpr) { iv.width = iw * dpr; iv.height = ih * dpr; iv.style.width = iw + 'px'; iv.style.height = ih + 'px'; }
     gi.setTransform(dpr, 0, 0, dpr, 0, 0); gi.clearRect(0, 0, iw, ih); gi.lineWidth = 1;
     if (!P) return;
-    const { world, sheet, L } = P;
-    if (L) paper(L.region * desk.view.w, sheet);
-    const W = desk.view.phone ? 0 : desk.view.w, x0 = (L ? L.region : desk.page) * W, rest = { x0, a: 0, w: 1 }; // the bodies' frame (box.ts syncBodies)
+    const { world, sheet } = P;
+    const activePage = desk.turn.on ? desk.turn.from : desk.page;
+    const W = desk.view.phone ? 0 : desk.view.w, x0 = activePage * W;
+    paper(x0, sheet);
     O[0] = x0 + desk.view.w / 2; O[1] = desk.view.h / 2;
-    mesh(x0, L ? sheet : null);
-    eyes.clear();
-    for (const s of desk.sources) if (s.body && s.more) eyes.set(s.body, { x0, a: A, w: s.launch ? s.launch.P.w : 0 }); // at rest the box is its painting
-    for (const c of chips.bodies) eyes.set(c.p, { x0: c.chip.region * W, a: 0, w: -1 });
+    mesh(x0, sheet);
     for (const b of world.bodies) {
       world.pose(b, C, R);
-      const e = eyes.get(b) ?? rest, pts: [number, number][] = [], p3: [number, number][] = [];
+      const bx0 = W > 0 ? Math.floor(C[0] / W) * W : 0, pts: [number, number][] = [], p3: [number, number][] = [];
       for (let i = 0; i < b.n; i++) {
         const lx = b.points[i * 3], ly = b.points[i * 3 + 1], lz = b.points[i * 3 + 2];
         const x = C[0] + R[0] * lx + R[1] * ly + R[2] * lz, y = C[1] + R[3] * lx + R[4] * ly + R[5] * lz, z = C[2] + R[6] * lx + R[7] * ly + R[8] * lz;
-        pts.push(view(e, x, y, z)); p3.push(cam(x, y, z));
+        pts.push(view(bx0, x, y, z)); p3.push(cam(x, y, z));
       }
       outline(pts, !b.sleep); outline(p3, !b.sleep, gi);
     }
-    // The note has no body: its sheet is a chain across its width (note.ts), seen by the eye that draws it (note.ts tile).
     for (const s of desk.sources) {
-      if (!desk.hinged(s) || s.fly || s.deck) continue;
-      const [sx, sy, r] = desk.shown(s), th = (r * Math.PI) / 180 + s.sway, cs = Math.cos(th), sn = Math.sin(th), k = s.k || 1;
-      const c = s.ch, yh = desk.STRIP * k - s.h / 2, ox = sx - s.region * W, pts: [number, number][] = [];
+      if (!desk.hinged(s) || !s.ch || s.fly || s.deck) continue;
+      const th = (s.rot * Math.PI) / 180, cs = Math.cos(th), sn = Math.sin(th), k = s.k || 1;
+      const c = s.ch, yh = desk.STRIP * k - s.h / 2, ox = s.region * W, pts: [number, number][] = [];
       const along = [[-s.h / 2, 0], [yh, 0]];
-      if (c) for (let i = 1; i <= c.n; i++) along.push([yh + c.x[2 * i] * k, c.x[2 * i + 1] * k]); else along.push([s.h / 2, 0]);
-      for (const [y, z] of along) for (const x of [-s.w / 2, s.w / 2]) {
-        const q = EYE / (EYE - z);
-        pts.push([ox + q * (cs * x - sn * y), sy + q * (sn * x + cs * y)]);
-      }
-      outline(pts, !!c && !c.rest);
+      for (let i = 1; i <= c.n; i++) along.push([yh + c.x[2 * i] * k, c.x[2 * i + 1] * k]);
+      for (const [y, z] of along) for (const x of [-s.w / 2, s.w / 2]) pts.push(view(ox, s.x + cs * x - sn * y, s.y + sn * x + cs * y, z));
+      outline(pts, !c.rest);
     }
-    // The last step's contacts, kept for FADE frames: new ones only when the sim has stepped since.
     if (world.time !== seen) {
       seen = world.time;
-      world.eachContact((b, p, n) => {
-        C.set(b.px);
-        const e = eyes.get(b) ?? rest, [x, y] = view(e, p[0], p[1], p[2]), [tx, ty] = view(e, p[0] + 10 * n[0], p[1] + 10 * n[1], p[2] + 10 * n[2]);
+      world.eachContact((_, p, n) => {
+        const bx0 = W > 0 ? Math.floor(p[0] / W) * W : 0;
+        const [x, y] = view(bx0, p[0], p[1], p[2]), [tx, ty] = view(bx0, p[0] + 10 * n[0], p[1] + 10 * n[1], p[2] + 10 * n[2]);
         hits.push(x, y, tx, ty, frameN);
       });
     }

@@ -55,7 +55,7 @@ export function mountAdmin(desk: Desk) {
           { text: '›', hint: 'Step one frame (.)', run: () => { time.paused = true; time.steps++; } }] },
       { key: 'colliders', label: 'Colliders', hint: 'What the physics sees: every body\'s collision points and outline, the turning paper, and contacts.', def: false,
         get: () => !!coll, set: (v) => {
-          if (v && !coll) coll = import('./colliders.ts').then((m) => m.showColliders(desk.chips));
+          if (v && !coll) coll = import('./colliders.ts').then((m) => m.showColliders());
           else if (!v && coll) { void coll.then((stop) => stop()); coll = null; }
         } },
       hook('mlog', 'Log to console', 'Logs auto quality, landings and clip playback to the console.', false),

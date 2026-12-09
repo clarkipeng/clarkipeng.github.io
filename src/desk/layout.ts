@@ -1,6 +1,5 @@
 import { currentDesk, type Desk } from './state.ts';
-import { PHONE, clamp, REF_W, REF_H, TOK, smooth, lerp, lin, PAPER, CORNER } from './tunables.ts';
-import type { Patch } from './cards.ts';
+import { PHONE, EYE_F, clamp, REF_W, REF_H, TOK, lin, PAPER, CORNER } from './tunables.ts';
 import { type Chain, NS } from './note.ts';
 import type { Body as PBody } from './physics.ts';
 import type { Mark, TallySurface } from './tally.ts';
@@ -14,30 +13,11 @@ export type V3 = number[]; // [x, y, z]
 export interface Rect { x: number; y: number; w: number; h: number }
 // A card's size and what it shows, for one width (cardBox, fitCard; design px).
 export interface CardBox { w: number; h: number; media: Rect | null; lines?: string[]; sub?: string; titled?: boolean; baseline?: number }
-// The cards dealt together off one box: this card is k of n, fanning from at (s).
-export interface Stack { k: number; n: number; at: number }
-// A card being dealt out of its box to (x, y, r) (deal).
-export interface OutFlight { out: true; in?: undefined; at: number; x: number; y: number; r: number; deck: Card; stack: Stack; i: number; ur: number; pw: number; up?: boolean; clear?: boolean }
-// A card going into its box (collect).
-export interface InFlight { in: true; out?: undefined; deck: Card; at: number; dur: number; x0: number; y0: number; r0: number; face0: number; lift0: number; open: boolean; say: string;
-  up?: boolean; inside?: boolean }
+export interface OutFlight { out: true; in?: undefined; at: number; x: number; y: number; r: number; deck: Card; ur: number; x0?: number; y0?: number; r0?: number; slotIdx?: number; launched?: boolean }
+export interface InFlight { in: true; out?: undefined; deck: Card; at: number; dur: number; open: boolean; say: string; x0?: number; y0?: number; r0?: number; slotIdx?: number; launched?: boolean; inside?: boolean }
 type Flight = OutFlight | InFlight;
-// A card pushed aside from (fx, fy) to (tx, ty) (shove).
-interface Shove { fx: number; fy: number; tx: number; ty: number; dist: number; t: number; dur: number }
 // A tween of one value (the card box's tuck).
 interface Tween { at: number; from: number; to: number; t: number; dur: number; ease: Ease }
-// The card box sliding in or out ('out': in place; 'off': off screen), after `wait` s.
-export interface Slide extends Tween { want: string; wait: number; arrive?: number }
-// A page turn's curve, for the thrown box's paper (turnAt).
-export interface Seg { t0: number; d0: number; d1: number; dur: number; a: number; ease: Ease; mode?: string }
-// The thrown box this frame (poseThrow).
-export interface ThrowPose { X: V3; Y: V3; w: number; C: V3; M: number[]; low: number; foot: number[] | null; fade: number }
-// A card or its box thrown off by the page turn (launch): where it lay, the time since, its ease home or slide off, its
-// pose, and its outline as last drawn (page-local CSS px).
-export interface Launch {
-  x: number; y: number; wt: number;
-  out: { t: number; dir: number[] } | null; P: ThrowPose; hull: number[][] | null;
-}
 // The card box's pencil tally (tallySetup).
 interface Tally { t: number; free: number; gen: number; marks: Mark[]; shown: boolean; surf?: TallySurface; dirty?: boolean }
 // A clip: its address and where it starts (s).
@@ -49,32 +29,36 @@ export type Video = HTMLVideoElement & { op?: Promise<unknown>; clipStart: numbe
 export interface Card {
   id: number; el: HTMLElement; hit: HTMLElement; img: HTMLImageElement | null; key: string; kind: string;
   backEl: HTMLElement | null; backParas: string[] | null;
-  region: number; featured: boolean; inkHex: string | undefined; emit: number; still: string | undefined;
+  region: number; featured: boolean; inkHex: string | undefined; still: string | undefined;
   backLinks: HTMLAnchorElement[] | null; flip: number; flipTo: number; face: number; deck: Card | null;
   frame: number[]; baseFrame: number[]; focus: number[] | null; contain: boolean;
   slot: { x: number; y: number; w: number; r: number } | null; baseW: number; order: number; more: boolean; lid: boolean;
   overflow: boolean; shape: number;
-  x: number; y: number; w: number; h: number; rot: number; home: number; vx: number; vy: number; lift: number; liftV: number;
-  tilt: number[]; tiltV: number[]; sway: number; swayV: number;
-  hover: number; hoverOn: boolean; burst: number; z: number; dragging: boolean; released: boolean;
-  landK: boolean; landS: number; rel: number; flying: boolean; flyLift: number; shoveOnLand?: boolean;
-  relV: number; pk?: { t: number; n: number; a: number } | null; pv?: number[] | null; patch?: Patch; // contact: release speed, the most motion it has had above the band, last pose, the patch that landed
+  x: number; y: number; w: number; h: number; rot: number; home: number; lift: number;
+  hover: number; hoverOn: boolean; z: number; dragging: boolean;
+  rel: number; flying: boolean;
+  dragTarget?: { cx: number; cy: number; lx: number; ly: number; yaw: number } | null;
+  hoverAnchor?: [number, number, number, number, number, number] | null;
+  flipActive?: boolean; flipU?: number; flipFrom?: number; flipX?: number; flipY?: number; pvy?: number; pvz?: number;
+  falling?: boolean;
+  tossed?: boolean; tossedT?: number; pageLaunched?: boolean; fade?: number; eat?: number; exit?: number[] | null;
   videoSrc?: string; ts?: number;
   // layout
   k: number; media: Rect | null; lines?: string[]; sub?: string; titled?: boolean; baseline?: number; px?: number; py?: number;
   // the desk
-  fly?: Flight | null; shove?: Shove | null; kb?: { tx: number; ty: number } | null; keyHeld?: boolean; keyTimer?: number;
-  ch?: Chain | null; imp?: { x: number; y: number; t: number } | null; over?: boolean; snap?: number; squash: number; squashV: number;
-  said?: number; suppressClick?: boolean; edgePen?: boolean; rotFrom: number; rotTo: number;
-  focused?: boolean; carrier?: Card | null; gone?: boolean; flyH?: number[]; plane?: { dc: V3; n: V3 }; flipA?: number;
+  fly?: Flight | null; kb?: { tx: number; ty: number } | null; keyHeld?: boolean; keyTimer?: number;
+  ch?: Chain | null; over?: boolean; snap?: number; squash: number; squashV: number;
+  said?: number; rotFrom: number; rotTo: number;
+  focused?: boolean; gone?: boolean;
   // media
   playlist: Clip[] | null; player?: InstanceType<Desk['Player']>;
   // the atlas (buildAtlas)
   atlasAt: { x: number; y: number }; uv: number[]; buv: number[]; puv: number[]; mediaUV: number[]; raster: OffscreenCanvas;
   print?: Print | null; dev: number; // its stamp's print in the atlas, and how far it has developed (0 to 1)
   // a card box
-  spot: number; slide: Slide; pile: Card[]; lidT: number; dirty: boolean; bx: Tween; room: { pw: number; ph: number };
-  body?: PBody | null; launch?: Launch | null; tally?: Tally; faceUV: { front: number[]; [face: string]: number[] }; outFor: number; gatherAsk: boolean; drawAsk: { all: boolean } | null;
+  spot: number; spotY?: number; wait?: number; dropping?: boolean; dealOnTouch?: boolean; peekT?: number;
+  pile: Card[]; lidT: number; dirty: boolean; bx: Tween; room: { pw: number; ph: number };
+  body?: PBody | null; flaps?: PBody[] | null; noteSplit?: boolean; tally?: Tally; outFor: number; gatherAsk: boolean; drawAsk: { all: boolean } | null;
   welcome?: boolean; near?: boolean;
 }
 
@@ -116,7 +100,7 @@ const sources = [...desk.root.querySelectorAll<HTMLElement>('.src')].map((el, id
     // Back of the card: optional title, paragraphs, and link buttons, straight from the DOM.
     backEl, backParas: backEl ? [...backEl.querySelectorAll('p')].map((x) => x.textContent!) : null, // an element's text is never null
     region: d.region === 'research' ? 1 : 0, featured: !!d.slot && !el.classList.contains('deck'),
-    inkHex: d.ink, emit: 0, // the card's own ink (paper style), emitted while the card is open
+    inkHex: d.ink, // the card's own ink (paper style), diffused to nearby agents in 3D while open
     still: d.still, // an explicit still (a paper figure) that clips.json does not replace
     backLinks: backEl ? [...backEl.querySelectorAll('a')] : null, flip: 0, flipTo: 0, face: 0, deck: null, // face: 0 front up, 1 back up (one value, set by a flip, a flight, or the box's preview); deck: the box it is in (or going into)
     frame: (d.frame || '1,0.5,0.5').split(',').map(Number), // zoom, then where the crop sits (like object-position)
@@ -127,11 +111,9 @@ const sources = [...desk.root.querySelectorAll<HTMLElement>('.src')].map((el, id
     slot: d.slot ? { x: sx, y: sy, w: sw, r: sr } : null, baseW: sw, order: Number(d.order), more: el.classList.contains('more'), lid: el.classList.contains('lid'),
     overflow: !d.slot && !el.classList.contains('deck'), shape: +(d.shape || 1.5), // width / height: every card keeps its own shape, its longest side at the shared cap
     videoSrc: d.video,
-    x: 0, y: 0, w: 0, h: 0, rot: sr, home: sr, vx: 0, vy: 0, lift: 0, liftV: 0, tilt: [0, 0], tiltV: [0, 0], sway: 0, swayV: 0,
-    hover: 0, hoverOn: false, burst: 0, z: id, dragging: false, released: false,
-    // Landing: landK is set for the one sim step that bursts, landS is how hard it last landed, rel the seconds since then
-    // (< 0 while flying in, so its held agents wait; 1e3 once their release is over).
-    landK: false, landS: 1, rel: 1e3, flying: false, flyLift: 0, relV: 0, dev: 0,
+    x: 0, y: 0, w: 0, h: 0, rot: sr, home: sr, lift: 0,
+    hover: 0, hoverOn: false, z: id, dragging: false,
+    rel: 1e3, flying: false, dev: 0,
   } as Card; // the rest: see Card
 });
 desk.view = { w: innerWidth, h: innerHeight, phone: innerWidth < PHONE, k: 1, docH: innerHeight, dpr: 1 };
@@ -148,7 +130,7 @@ const STRIP = 22; // the sticky note's strip, design px (the stylesheet's .note 
 // card turns over its side.
 const hinged = (s: Card) => s.kind === 'note';
 // Its strip stays stuck: the rest of it turns over it as paper (s.ch, note.ts) and lies on it, back up.
-const noteMesh = (s: Card) => hinged(s) && s.ch && !s.fly && !s.deck && !s.carrier;
+const noteMesh = (s: Card) => hinged(s) && !!s.ch && !s.fly && !s.deck;
 const paperL = (s: Card) => s.h / (s.k || 1) - STRIP; // the sheet past the strip, design px
 // The sheet's profile for the mesh (CSS px from the strip's edge, along the note and up, and its angle there): the
 // chain's joints, through a Catmull-Rom spline, at NS + 1 even steps along it.
@@ -359,18 +341,17 @@ function animateFlatDoor() {
   };
   flatDoor = requestAnimationFrame(tick);
 }
-// Where a card shows: where it is, or, while it waits over its box (s.snap), easing into the box's open end, upright.
-function shown(s: Card) {
-  const e = smooth(s.snap || 0);
-  if (!e) return [s.x, s.y, s.rot];
-  const d = desk.pageDeck(s.region)!, [mx, my, mr] = desk.mouthPose(d, d.pile.length, s); // over its box
-  return [lerp(s.x, mx, e), lerp(s.y, my, e), lerp(s.rot, mr, e)];
-}
 // The DOM box (hit area and focus ring) follows the drawn card: a card is one size wherever it is (lifted or not), so
 // only the box's nudge squash scales it; the 3D tilt is left out.
 function placeDom(s: Card) {
-  const sc = 1 - 0.014 * (s.squash || 0);
-  const [x, y, rot] = shown(s), r = rot + (s.sway * 180) / Math.PI, k = s.k || 1, w = s.w / k, h = s.h / k; // design px, scaled to the card scale
+  let sc = 1 - 0.014 * (s.squash || 0), x = s.x, y = s.y;
+  const r = s.rot;
+  const k = s.k || 1, w = s.w / k, h = s.h / k;
+  if (desk.gpu && !desk.view.phone && !s.more && s.lift > 0.001) {
+    const ox = s.region * desk.view.w, [ex, ey] = desk.eyeOf();
+    const z = Math.max(0.4, desk.T.cardThick * desk.view.k) + s.lift * desk.T.lift, p = EYE_F / Math.max(EYE_F - z, 40);
+    x = ox + ex + (x - ox - ex) * p; y = ey + (y - ey) * p; sc *= p;
+  }
   s.el.style.width = w + 'px'; s.el.style.height = h + 'px';
   s.el.style.transform = `translate(${(x - w / 2).toFixed(2)}px, ${(y - h / 2).toFixed(2)}px) rotate(${r.toFixed(3)}deg) scale(${(sc * k).toFixed(4)})`;
   if (s.ts !== desk.TS) { s.ts = desk.TS; s.el.style.setProperty('--ts', String(desk.TS)); } // the DOM still's captions take the same type
@@ -389,8 +370,7 @@ function placeFold(s: Card) {
 
 // ---------- color ----------
 
-const absorbance = (ink: number[]) => ink.map((c, i) => -Math.log(Math.max(lin(c), 1e-4) / lin(PAPER[i])));
+const absorbance = (ink: number[]) => ink.map((c, i) => -Math.log(Math.max(lin(c), 0.045) / lin(PAPER[i])));
 return { sources, doorEl, pageEl, linksEl, animateFlatDoor, placeDom, hinged, paperL, nameEl, taglineEl, BOX_T,
-  measure, shown, body, capped, STRIP, CAP_LH, wrapLines, canvas, regionLabel, absorbance, noteProfile, noteMesh,
-  layout, placeDoor };
+  measure, body, capped, STRIP, CAP_LH, canvas, regionLabel, absorbance, noteProfile, noteMesh, layout };
 }

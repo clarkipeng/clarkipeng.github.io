@@ -3,6 +3,8 @@ import { TALLY_PARAMS } from './tally.ts';
 
 export const MAX = 32; // cards and decks the uniforms hold (room for overflow projects)
 export const REF_W = 1440, REF_H = 900, PHONE = 700;
+export const EYE_F = 1800; // shared 3D perspective camera focal height (CSS px)
+export const LIGHT_DIR = [-0.3, -0.75, 1] as const; // single world key-light direction (x right, y down, z up)
 export const STEP = 1 / 60;
 export const PAPER = [0xf3, 0xf1, 0xea];
 // Design tokens: the colors, type, and spacing every card face and back is drawn with. The stylesheet mirrors them as
@@ -17,39 +19,9 @@ export const TOK = {
 // desk take `settle`; moves across the desk take `travel`. Arrivals decelerate (ease-out quart); turns and pans ease in
 // and out; physical motion (lift, tilt, squash) is springs. Exits run at `exit` times their entrance.
 export const MOTION = { quick: 0.15, respond: 0.3, settle: 0.55, travel: 1, exit: 0.7 };
-export const IMPRINT_S = 1; // a lifted card's imprint fades over this long (s)
 // Each page's folded corner, the way to the other page: its size, its label's size, and how far it lifts on hover (px).
 export const CORNER = { size: 70, label: 19, lift: 10 };
-// A card coming down onto the desk (see Landing below): its burst reaches `r` px and decays by `decay` a step; the agents
-// held under it stream out over `release` s. A landing pushes by the speed it sheds (`wn` x its speed coming down + its
-// other motion), a full burst at `p`, seen as its square root (as loudness grows). Cards, chips and the note are all
-// paper, so the slime under any of them feels the same weight per area: a chip pushes as hard as a card, over its
-// smaller patch. It counts only after it rose above the panel's landH px.
-export const push = (v: number) => Math.min(1, Math.sqrt(v / LAND.p));
-export const LAND = { r: 29, decay: 0.955, release: 0.15, p: 320, wn: 0.36 };
-// Touchdown, one rule for every item that comes down part by part (a chip rocking, the note's sheet rolling down). Its
-// samples (x, y, height: px, now and the step before; a missing part is at height Infinity) arm once they rise above
-// `rise` (the panel's landH) and land on first coming within `band` of the desk, so a part settling as it is eaten never lands again.
-// Slime under the newly covered area is squeezed out at the speed the contact front sweeps across the item (the change
-// in sqrt of the share down x the item's radius `size`, px), plus the motion the parts shed (wn x coming down + along).
-// Returns how many, their middle, and the push.
-export function touchdown(at: ArrayLike<number>, was: ArrayLike<number>, armed: Uint8Array, band: number, rise: number, dt: number, size: number) {
-  let n = 0, all = 0, down = 0, sx = 0, sy = 0, v = 0;
-  for (let o = 0, i = 0; o < at.length; o += 3, i++) {
-    const z = at[o + 2];
-    if (z === Infinity) continue;
-    all++;
-    if (z > rise) armed[i] = 1;
-    if (z > band) continue;
-    down++;
-    if (!armed[i] || was[o + 2] === Infinity) continue;
-    armed[i] = 0; n++; sx += at[o]; sy += at[o + 1];
-    v += (LAND.wn * Math.max(0, was[o + 2] - z) + Math.hypot(at[o] - was[o], at[o + 1] - was[o + 1])) / dt;
-  }
-  if (!n) return null;
-  const front = (size * (Math.sqrt(down / all) - Math.sqrt((down - n) / all))) / dt;
-  return [n, sx / n, sy / n, push(v / n + front)];
-}
+export const LAND = { decay: 0.955, release: 0.15 };
 // A flipped or dealt card lands at its home angle plus a gaussian spread of `jitter` deg (std dev), never past `max` deg.
 export const ANGLE = { jitter: 1.5, max: 5 };
 export const NAME_INK = [30, 34, 40];
@@ -72,7 +44,6 @@ export const GROUPS = {
     ['gravity', 9000, 2000, 20000, 100, 'Gravity'],
     ['friction', 0.6, 0, 1.5, 0.05, 'Friction'],
     ['bounce', 0.25, 0, 0.9, 0.05, 'Bounce'],
-    ['shove', 1, 0, 2, 0.05, 'Shove'],
     ['turnS', 1.3, 0.3, 2.5, 0.05, 'Page turn length'],
     ['landH', 12, 1, 40, 1, 'Landing height (px)'],
     ['pageModel', 3, 0, 3, 1, 'Page model'],
@@ -81,7 +52,8 @@ export const GROUPS = {
   ],
   Cards: [
     ['cardScale', 0.75, 0.6, 1, 0.01, 'Size'],
-    ['shadow', 1.35, 0, 5, 0.05, 'Shadow'],
+    ['cardThick', 1.25, 0, 5, 0.05, 'Stock thickness'],
+    ['shadow', 1, 0, 5, 0.05, 'Shadow'],
     ['lift', 60, 0, 60, 1, 'Lift height'],
     ['flipS', 0.7, 0.15, 1.5, 0.05, 'Flip length'],
     ['drawStagger', 0.1, 0, 0.4, 0.01, 'Deal stagger'],
@@ -112,6 +84,7 @@ export const GROUPS = {
     ['decay', 0.9, 0.8, 0.995, 0.001, 'Trail fade'],
     ['deposit', 0.038, 0.005, 0.2, 0.001, 'Trail strength'],
     ['diffuse', 0.79, 0, 1, 0.01, 'Trail blur'],
+    ['relief', 0, 0, 16, 0.25, 'Trail relief'],
     ['respawn', 0.003, 0, 0.02, 0.0005, 'Respawn'],
     ['hoverE', 0.04, 0, 0.2, 0.002, 'Hover stir'],
     ['cursorE', 0.1, 0, 0.2, 0.002, 'Cursor stir'],
@@ -127,7 +100,10 @@ export const GROUPS = {
 type Param = (typeof GROUPS)[keyof typeof GROUPS][number];
 // A panel row as the panel reads it: key, default, min, max, step, label.
 // Tunables picked from a few choices (a segmented control in the admin panel).
-export const OPTS: Record<string, readonly (readonly [string, number])[]> = { pageModel: [['Curl', 0], ['Board', 1], ['Bend', 2], ['Paper', 3]], leftover: [['Eaten', 0], ['Nearest edge', 1]] };
+export const OPTS: Record<string, readonly (readonly [string, number])[]> = {
+  pageModel: [['Curl', 0], ['Board', 1], ['Bend', 2], ['Paper', 3]],
+  leftover: [['Eaten', 0], ['Nearest edge', 1]],
+};
 export type ParamRow = readonly [string, number, number, number, number, string];
 type Tunables = { [P in Param as P[0]]: number } & Record<string, number>;
 // glide: one page turn whose speed rises gently (as u^1.5) and settles long and soft (as (1 - u)^3): the integral of
