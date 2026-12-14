@@ -10,7 +10,7 @@ import { NS_PAGE } from './uniforms.ts';
 export function mountFrame() {
 const desk = currentDesk();
 const { T, throwWorld, outside, U, G_AT, CHIP_OFF, CHIP_VEC4, turn, sources, clock, reduced, drawStill, addEventListener,
-  flights, deskX, deskY, Q, eyeOf, simRes, writeUniforms,
+  flights, deskX, deskY, Q, eyeOf, writeUniforms,
   createSim, WARM_STEPS, stepDecks, stepFlights, syncInert, syncHover, stepCards, stepTurn, stepThrows,
   stepDoor, stepMedia, cursor, clipLinks, linksEl, placeDom, body, layout, createShared, buildAtlas,
   regionFromUrl, clipLists, regionLabel, initGpu, door, restD, pileUp,
@@ -473,7 +473,11 @@ function encodeRender(enc: GPUCommandEncoder, target: GPUTextureView, ts: Gpu['t
   if (ts) { enc.resolveQuerySet(g.ts!.set, 0, 2, g.ts!.resolve, 0); enc.copyBufferToBuffer(g.ts!.resolve, 0, g.ts!.read, 0, 16); }
 }
 
-const BUDGET_MS = 10.5, CALM_MS = 4.8;
+// Runtime check: measure each frame's GPU work (timestamps, else the frame interval) in the first seconds and for a
+// second now and then. Over budget: run 30% fewer agents (down to 35%) and cool down; well under budget for a while: step
+// back up. The sim steps at 60 Hz whatever the display's rate, so the budget is a share of that step, not of the frame.
+// The sim's resolution never changes at runtime: new sims start from bare paper, a wipe in plain view.
+const BUDGET_MS = 12, CALM_MS = 5;
 function qualityCheck(dt: number) {
   Q.shown += (Q.level - Q.shown) * Math.min(1, dt * 3);
   Q.depMul = Math.max(1, desk.sim!.ref / activeAgents(desk.sim!));
@@ -485,20 +489,18 @@ function qualityCheck(dt: number) {
     if (iv > 4 && iv < minIv) minIv = iv;
   }
   Q.vsync = Math.max(4, minIv);
-  if (t > Q.nextCheck && t > Q.checkUntil) { Q.checkUntil = t + 1.5; Q.nextCheck = t + 4; }
+  if (t > Q.nextCheck && t > Q.checkUntil) { Q.checkUntil = t + 1.5; Q.nextCheck = t + 15; }
   if (t > Q.checkUntil || Q.samples.length < 20) return;
   const sorted = [...Q.samples].sort((a, b) => a - b), med = sorted[sorted.length >> 1];
   Q.samples.length = 0;
   Q.gpuMs = med;
   if (t < Q.cool) return;
-  const budget = Math.min(BUDGET_MS, Q.vsync * 0.62), calmMs = Math.min(CALM_MS, Q.vsync * 0.42);
-  const over = desk.gpu!.ts ? med > budget : med > 1.25 * Q.vsync;
-  const calm = desk.gpu!.ts ? med < calmMs : med < 1.05 * Q.vsync;
+  const over = desk.gpu!.ts ? med > BUDGET_MS : med > 1.3 * Q.vsync;
+  const calm = desk.gpu!.ts ? med < CALM_MS : med < 1.05 * Q.vsync;
   if (over) {
     Q.calm = 0; Q.cool = t + 2; Q.checkUntil = t + 2;
-    if (Q.level > 0.36) Q.level = Math.max(0.35, Q.level * 0.7);
-    else if (Q.resScale > 0.61) { Q.resScale *= 0.8; resizeSims(); }
-    if (dbg.mlog) console.log('[quality] down: level', Q.level.toFixed(2), 'res', simRes().toFixed(2), 'median', med.toFixed(1));
+    Q.level = Math.max(0.35, Q.level * 0.7);
+    if (dbg.mlog) console.log('[quality] down: level', Q.level.toFixed(2), 'median', med.toFixed(1));
   } else if (calm && Q.level < 1 && ++Q.calm >= 3) {
     Q.calm = 0; Q.cool = t + 4; Q.level = Math.min(1, Q.level / 0.7);
     if (dbg.mlog) console.log('[quality] up: level', Q.level.toFixed(2));
@@ -506,16 +508,6 @@ function qualityCheck(dt: number) {
 }
 
 let simGen = 0;
-function resizeSims() {
-  simGen++;
-  desk.sims.forEach(destroySim);
-  desk.sims = (desk.view.phone ? [0] : [0, 1]).map((pg) => Object.assign(createSim(desk.gpu!, pg), { t: 4.5, warm: WARM_STEPS, warmN: pg === desk.page ? 25 : 1 }));
-  desk.sim = desk.sims[desk.page];
-  holdHidden();
-  desk.redraw = true;
-}
-// A page out of sight waits held (see holdPage), from the moment its sim exists; a reduced-motion desk deals nothing and warms its pages instead.
-const holdHidden = () => { if (!reduced) for (const sm of desk.sims) if (sm !== desk.sim) desk.holdPage(sm.page); };
 
 let last = 0, acc = 0, rafId = 0; desk.running = true;
 const scheduleFrame = () => {
@@ -740,7 +732,8 @@ async function rebuild(first: boolean) {
     gp.setPipeline(desk.gpu.grainPipe);
     gp.draw(3); gp.end(); desk.gpu.device.queue.submit([ge.finish()]);
   }
-  holdHidden();
+  // A page out of sight waits held (see holdPage) from the moment its sim exists; a reduced-motion desk deals nothing and warms its pages instead.
+  if (!reduced) for (const sm of desk.sims) if (sm !== desk.sim) desk.holdPage(sm.page);
   if (!first || reduced) { clock.t = 4.5; desk.sim.t = 4.5; }
   if (reduced) for (const sm of desk.sims) if (sm !== desk.sim) sm.warm = WARM_STEPS;
 }

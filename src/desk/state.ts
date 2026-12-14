@@ -110,7 +110,7 @@ interface Parts {
   buildAtlas: TexturesPart['buildAtlas']; drawBack: TexturesPart['drawBack']; drawCard: TexturesPart['drawCard']; developStamp: TexturesPart['developStamp'];
   // gpu.ts
   initGpu: GpuPart['initGpu']; createShared: GpuPart['createShared']; createSim: GpuPart['createSim'];
-  Q: GpuPart['Q']; simRes: GpuPart['simRes'];
+  Q: GpuPart['Q'];
   // uniforms.ts
   writeUniforms: UniformsPart['writeUniforms']; eachBoxQuad: UniformsPart['eachBoxQuad']; cardAt: UniformsPart['cardAt'];
   G_AT: UniformsPart['G_AT']; CARD_AT: UniformsPart['CARD_AT']; U: UniformsPart['U'];

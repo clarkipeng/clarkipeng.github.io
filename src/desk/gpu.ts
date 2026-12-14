@@ -8,7 +8,7 @@ export type Gpu = NonNullable<Awaited<ReturnType<Desk['initGpu']>>>;
 export type Shared = ReturnType<Desk['createShared']> & { label?: { hw: number; hh: number }; labelUV?: number[][]; atlas?: GPUTexture; objBG?: GPUBindGroup; objEntries?: GPUBindGroupEntry[]; bgAtlas?: GPUTexture; lightBG?: GPUBindGroup; postBG?: GPUBindGroup; vidTrcCalibrated?: boolean; vidTrcFix?: number };
 export type Sim = ReturnType<Desk['createSim']> & { pageBG?: GPUBindGroup[]; bgAtlas?: GPUTexture; gapDirty?: number; prevChips?: number; prevCards?: number };
 
-type Quality = { tier: { name: string; cap: number }; level: number; shown: number; resScale: number; depMul: number; gpuMs: number; samples: number[];
+type Quality = { tier: { name: string; cap: number }; level: number; shown: number; depMul: number; gpuMs: number; samples: number[];
   cool: number; calm: number; nextCheck: number; checkUntil: number; vsync?: number };
 
 export const FORCE_BYTES = NCH * 17 * 16;
@@ -18,7 +18,7 @@ const desk = currentDesk();
 const { reduced, T, canvas, AGENT_WGSL, nameEl, cam, taglineEl, linksEl, regionLabel, absorbance, STYLE } = desk;
 desk.gpu = null; desk.sim = null; desk.adminSync = null;
 desk.dealing = !reduced;
-const Q: Quality = { tier: { name: 'high', cap: 1 }, level: 1, shown: 1, resScale: 1, depMul: 1, gpuMs: 0, samples: [], cool: 0, calm: 0, nextCheck: 0, checkUntil: 2.5 };
+const Q: Quality = { tier: { name: 'high', cap: 1 }, level: 1, shown: 1, depMul: 1, gpuMs: 0, samples: [], cool: 0, calm: 0, nextCheck: 0, checkUntil: 2.5 };
 
 function deviceTier() {
   const cores = navigator.hardwareConcurrency || 4, mem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory || 4;
@@ -27,8 +27,7 @@ function deviceTier() {
   if (cores >= 8 && mem >= 8) return { name: 'high', cap: 1 };
   return { name: 'mid', cap: 0.6 };
 }
-const simRes = () => T.res * Q.resScale;
-const refAgents = (cssW: number, cssH: number) => Math.max(6000, Math.round((T.agents * cssW * cssH * (simRes() / 0.5) ** 2) / (REF_W * REF_H)));
+const refAgents = (cssW: number, cssH: number) => Math.max(6000, Math.round((T.agents * cssW * cssH * (T.res / 0.5) ** 2) / (REF_W * REF_H)));
 const SB = { STORAGE: 0x80, COPY_DST: 0x08, UNIFORM: 0x40 };
 
 async function initGpu() {
@@ -194,7 +193,7 @@ function createSim(g: Gpu, page: number) {
   const maxDim = device.limits.maxTextureDimension2D;
   const maxBuf = Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize);
   const maxWg = device.limits.maxComputeWorkgroupsPerDimension;
-  let res = Math.min(simRes(), maxDim / Math.max(desk.view.w, cssH));
+  let res = Math.min(T.res, maxDim / Math.max(desk.view.w, cssH));
   const maxPixels = Math.min(Math.floor(maxBuf / 4), 1.6e6);
   if (desk.view.w * cssH * res * res > maxPixels) res = Math.sqrt(maxPixels / (desk.view.w * cssH));
   const W = Math.max(1, Math.min(maxDim, Math.round(desk.view.w * res)));
@@ -312,5 +311,5 @@ function createSim(g: Gpu, page: number) {
     forceBG: [0, 1].map((p) => bg(g.forcePipe, [U0, view_(trail[1 - p]), { buffer: desk.shared!.forceOut }])),
   };
 }
-return { initGpu, createShared, createSim, Q, simRes };
+return { initGpu, createShared, createSim, Q };
 }
