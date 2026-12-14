@@ -13,7 +13,7 @@ type Poly = Pt[];
 
 export function mountTurn() {
 const desk = currentDesk();
-const { sources, doorEl, pageEl, T, reduced, linksEl, animateFlatDoor, addEventListener, placeDom } = desk;
+const { sources, doorEl, pageEl, T, reduced, linksEl, addEventListener, placeDom, gesture } = desk;
 // ---------- interaction ----------
 
 const cursor = { x: -1e4, y: -1e4, amt: 0 };
@@ -35,21 +35,20 @@ const syncInert = () => { for (const s of sources) { const v = inertFor(s, desk.
 const setInert = (region: number) => {
   for (const s of sources) s.el.inert = inertFor(s, region);
   doorEl.setAttribute('aria-label', region ? 'Back to the desk' : 'Go to research');
-  doorEl.querySelector('text')!.textContent = NAMES[region];
 };
 function placePage() { pageEl.style.transform = desk.view.phone ? '' : `translate3d(${(-cam.x).toFixed(2)}px, 0, 0)`; }
 function drawStill() {
   const enc = desk.gpu!.device.createCommandEncoder();
   for (; desk.sim!.warm > 0; desk.sim!.warm--) { desk.writeUniforms(desk.gpu!); desk.encodeStep(enc); }
   desk.writeUniforms(desk.gpu!);
-  desk.encodeRender(enc, desk.gpu!.ctx.getCurrentTexture().createView());
+  desk.encodeRender(enc, desk.gpu!.ctx.getCurrentTexture().createView({ format: desk.gpu!.srgbFmt }));
   desk.gpu!.device.queue.submit([enc.finish()]);
 }
-// Clear a page's ink and hold its agents, each for the nearest card about to land (cards with rel < 0): one sim step.
+// Clear a page's ink and hold its agents, each for the nearest card about to land (cards with rel < 0): one full sim step.
 function holdPage(sm: Sim) {
   desk.writeUniforms(desk.gpu!, sm, true);
   const enc = desk.gpu!.device.createCommandEncoder();
-  desk.encodeStep(enc, 'ad', null, sm, sm.n);
+  desk.encodeStep(enc, 'gead', null, sm, sm.n);
   desk.gpu!.device.queue.submit([enc.finish()]);
   sm.t = Math.max(sm.t, 4.5); sm.warm = 0; // nothing to fade in or catch up: the ink shows from its first deposit
 }
@@ -78,15 +77,14 @@ function stepDoor(dt: number) {
   door.d += (restD(door.hover) * smooth(door.amt) - door.d) * e;
   door.a += ((door.hover && door.at ? leanTo(door.at.x, door.at.y) : Math.PI / 4) - door.a) * e;
 }
-const busy = () => turn.on || desk.flights.on || !!door.press || sources.some((s) => s.dragging || s.dropping || (s.wait || 0) > 0);
+const busy = () => turn.on || desk.flights.on || !!door.press || sources.some((s) => s.motion.k === 'drag' || s.dropping || (s.wait || 0) > 0 || !!s.ch?.hand) || (desk.chips?.bodies.some((b) => !!b.p.grab) ?? false);
 const turns = () => !!desk.gpu && !reduced && !desk.view.phone && desk.sims.length > 1;
 function show(region: number) {
   for (const s of sources) if (s.player && s.player.state !== 'rest') { s.player.state = 'rest'; s.player.mix = 0; s.player.reset(); }
   desk.videoSrc = null; desk.videoMix = 0;
-  if (desk.sim) desk.sim.ready = false;
   desk.page = region; if (desk.gpu) desk.sim = desk.sims[desk.page];
-  if (desk.sim) desk.sim.pre = false;
   cam.x = desk.view.phone ? 0 : region * desk.view.w; placePage(); setInert(region);
+  for (const s of sources) if (s.region === region) placeDom(s);
   if (!turn.on) {
     for (const b of [...desk.chips.bodies]) if (b.chip.region !== region) desk.chips.remove(b);
     for (const d of sources) if (d.more && !desk.view.phone && desk.dealing) d.gone = d.region !== region;
@@ -102,6 +100,8 @@ function startTurn(to: number, mode: string) {
   const from = desk.page, dTo = desk.pageDeck(to);
   desk.pileUp(to, true);
   if (dTo) { desk.resetBox(dTo); dTo.gone = true; }
+  for (const s of sources) if (s.region === to && s.featured) s.rel = -1;
+  desk.atHome(to, () => holdPage(desk.sims[to]));
   Object.assign(turn, { on: true, mode, from, to, t: 0, dur: T.turnS, d0: door.d, d: door.d, start: door.d, target: door.d, a: door.a, d1: farD(door.a), committed: false, arrived: false, vd: 0 });
   show(to);
   const r = linksEl.getBoundingClientRect();
@@ -115,19 +115,31 @@ function stepTurn(dt: number) {
     const prev = turn.d;
     turn.d += (turn.target - turn.d) * (1 - Math.exp(-dt / 0.03));
     turn.vd = dt > 1e-4 ? lerp(turn.vd || 0, (turn.d - prev) / dt, 0.35) : 0;
+    if (!turn.committed && turn.d >= desk.commitAtD(turn.from, turn.a)) commitTurn();
     return;
   }
   turn.t = Math.min(1, window.__j?.at != null ? window.__j.at / turn.dur : turn.t + dt / turn.dur);
   turn.d = lerp(turn.d0, turn.d1, turn.mode === 'auto' ? EASES.glide(turn.t) : 1 - (1 - turn.t) ** 3);
   if (turn.mode !== 'cancel' && !turn.arrived && (turn.d - turn.start) >= 0.62 * Math.max(1, turn.d1 - turn.start)) {
-    turn.arrived = true;
-    desk.arriveDeck(turn.to, 0, true, false);
+    const k = desk.view.k, sh = desk.phys ? desk.syncSheet() : null;
+    const boxClearX = 360 * k * Math.cos(turn.a) + (0.64 * desk.view.h + 180 * k) * Math.sin(turn.a);
+    if (!sh || sh.reach < 0 || sh.low > boxClearX) {
+      turn.arrived = true;
+      desk.arriveDeck(turn.to, 0, true, true);
+    }
   }
   if (turn.t < 1) return;
   if (turn.mode === 'cancel') {
-    const back = turn.from, endD = turn.d, endA = turn.a, dTo = desk.pageDeck(turn.to);
+    const back = turn.from, endD = turn.d, endA = turn.a, dTo = desk.pageDeck(turn.to), wasCommitted = !!turn.committed;
     if (dTo) { desk.resetBox(dTo); dTo.gone = true; }
     turn.on = false;
+    if (wasCommitted) {
+      for (const s of sources) if (s.tossed && s.region === back) desk.finishTossed(s);
+      for (const s of sources) if (s.region === back && s.featured) desk.sendHome(s);
+      desk.pileUp(back);
+      const dBack = desk.pageDeck(back);
+      if (dBack) { desk.resetBox(dBack); dBack.gone = false; desk.moveDeck(dBack); }
+    }
     show(back);
     desk.dest = back;
     Object.assign(door, { amt: 1, d: endD, a: endA });
@@ -139,7 +151,7 @@ function stepTurn(dt: number) {
   desk.pileUp(turn.from);
   const dFrom = desk.pageDeck(turn.from);
   if (dFrom) { desk.resetBox(dFrom); dFrom.gone = true; }
-  if (!turn.arrived) desk.arriveDeck(turn.to, 0, true, false);
+  if (!turn.arrived) desk.arriveDeck(turn.to, 0, true, true);
   next();
 }
 const clipPoly = (poly: Poly, f: (p: Pt) => number) => { // a convex polygon cut by a line, keeping f >= 0 (Sutherland-Hodgman, one plane)
@@ -192,12 +204,18 @@ function clipLinks() {
   if (turn.on) {
     const [dx, dy] = dirOf(turn.a), R = rollR(turn.d), d = turn.d;
     const X = ([u, v]: Pt) => dx * (L + u - desk.view.w) + dy * (Tp + v - desk.view.h); // from the page's corner along the fold's direction
-    if (!out) shown = clipPoly(rect, (p) => d - R - X(p));
-    else {
-      shown = clipPoly(rect, (p) => X(p) - d);
-      const page = [[-L, -Tp], [desk.view.w - L, -Tp], [desk.view.w - L, desk.view.h - Tp], [-L, desk.view.h - Tp]];
-      // the flap: the part of the page within d - pi R of the corner, mirrored across the fold (x to 2d - pi R - x)
-      holes.unshift(clipPoly(page, (p) => d - Math.PI * R - X(p)).map((p) => { const m = 2 * d - Math.PI * R - 2 * X(p); return [p[0] + m * dx, p[1] + m * dy]; }));
+    const sh = desk.phys ? desk.syncSheet() : null;
+    const hasSh = !!sh && sh.reach >= 0 && sh.low < 1e5;
+    if (!out) {
+      const cutIn = hasSh ? sh!.low : d - R;
+      shown = clipPoly(rect, (p) => cutIn - X(p));
+    } else {
+      const foldX = hasSh ? sh!.reach : d;
+      shown = clipPoly(rect, (p) => X(p) - foldX);
+      if (hasSh && sh!.low < foldX - 0.5) {
+        const page = [[-L, -Tp], [desk.view.w - L, -Tp], [desk.view.w - L, desk.view.h - Tp], [-L, desk.view.h - Tp]];
+        holes.unshift(clipPoly(clipPoly(page, (p) => foldX - X(p)), (p) => X(p) - sh!.low));
+      }
     }
   }
   let vis = shown.length > 2 ? [shown] : [];
@@ -210,17 +228,16 @@ function clipLinks() {
 }
 // The corner by hand. A drag keeps the paper under the pointer: the flap moves twice as fast as the fold.
 const hitEl = doorEl.querySelector<SVGPathElement>('.hit')!;
-hitEl.addEventListener('pointerenter', () => { door.hover = true; prewarm(1 - desk.page); animateFlatDoor(); });
-hitEl.addEventListener('pointermove', animateFlatDoor);
-hitEl.addEventListener('pointerleave', () => { door.hover = false; animateFlatDoor(); });
+hitEl.addEventListener('pointerenter', () => { door.hover = true; if (turns() && !desk.phys) desk.idle(desk.throwWorld); });
+hitEl.addEventListener('pointerleave', () => { door.hover = false; });
 hitEl.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0 || !turns() || busy() || sources.some((s) => s.dragging)) return;
+  if (e.button !== 0 || gesture.on || !turns() || busy() || sources.some((s) => s.motion.k === 'drag')) return;
   door.press = { x: e.clientX, y: e.clientY, d: door.d, moved: false };
+  gesture.begin(e, { move: pull, end: letGo });
   hitEl.setPointerCapture(e.pointerId);
 });
-hitEl.addEventListener('pointermove', (e) => {
-  const pr = door.press;
-  if (!pr) return;
+function pull(e: PointerEvent) {
+  const pr = door.press!;
   if (!pr.moved) {
     if (Math.hypot(e.clientX - pr.x, e.clientY - pr.y) < 4) return;
     pr.moved = true; startTurn(1 - desk.page, 'drag');
@@ -228,30 +245,28 @@ hitEl.addEventListener('pointermove', (e) => {
   turn.a = leanTo(e.clientX, e.clientY);
   const [dx, dy] = dirOf(turn.a);
   turn.target = clamp(pr.d + ((e.clientX - pr.x) * dx + (e.clientY - pr.y) * dy) / 2, restD(false) * 0.4, farD(turn.a));
-});
-const letGo = () => {
-  const pr = door.press;
+}
+// Returns whether the press was a drag, whose click must not also turn the page.
+function letGo(up: PointerEvent | null) {
+  const pr = door.press!;
   door.press = null;
-  if (!pr?.moved) return;
-  doorEl.dataset.dragged = '1';
-  const S = span(turn.a), k = desk.view.k, vd = turn.vd || 0;
-  const shouldCommit = turn.committed || (turn.d - turn.start > 0.14 * S && vd > -140 * k) || vd > 420 * k;
+  if (!pr.moved) { next(); return false; }
+  const cancelled = !up;
+  const S = span(turn.a), k = desk.view.k, vd = turn.vd || 0, effD = Math.max(turn.d, turn.target);
+  const shouldCommit = !cancelled && (turn.committed || (effD - turn.start > 0.14 * S && vd > -140 * k) || vd > 420 * k);
   if (!shouldCommit) {
     const dRest = restD(door.hover), dur = clamp(0.22 + (0.38 * Math.abs(turn.d - dRest)) / Math.max(S * 0.3, 1), 0.2, 0.45);
     Object.assign(turn, { mode: 'cancel', t: 0, d0: turn.d, d1: dRest, dur });
-    return;
+    return true;
   }
   const d1 = farD(turn.a), dur = clamp((T.turnS * (d1 - turn.d)) / Math.max(d1 - turn.start, 1), 0.3, T.turnS);
   commitTurn();
   Object.assign(turn, { mode: 'finish', t: 0, d0: turn.d, d1, dur });
   desk.dest = turn.to; record(turn.to);
-};
-hitEl.addEventListener('pointerup', letGo);
-hitEl.addEventListener('pointercancel', letGo);
-addEventListener('blur', letGo);
+  return true;
+}
 doorEl.addEventListener('click', (e) => {
   e.preventDefault();
-  if (doorEl.dataset.dragged) { delete doorEl.dataset.dragged; return; }
   navigate(1 - desk.dest);
 });
 // The address follows the page: research is /publications, and going back to the desk pops it (the back button turns back).
@@ -265,7 +280,13 @@ function navigate(to: number) {
   record(to);
   if (!popped) go(to);
 }
-addEventListener('popstate', () => { const r = regionOf(location.pathname); if (r != null) go(r); }); // not when leaving the desk
+addEventListener('popstate', () => {
+  const r = regionOf(location.pathname);
+  if (r != null) {
+    desk.cancelInteractions();
+    go(r);
+  }
+});
 // Every page change: turn the page (its cards on it), deal the other's. One change at a time; the last asked for waits
 // its turn.
 let pendingNav: number | null = null;
@@ -274,7 +295,6 @@ function go(region: number) {
   if (busy()) { pendingNav = region; return; }
   if (region === desk.page) return;
   if (!turns()) { jump(region); return; }
-  prewarm(region, 3); // a turn is coming: hurry
   startTurn(region, 'auto');
 }
 function next() {
@@ -282,31 +302,6 @@ function next() {
   const n = pendingNav;
   pendingNav = null;
   go(n);
-}
-// Warming the other page: so a turn uncovers a page whose slime has its network, the hidden page steps (after the frame's
-// own work, outside the quality check's timing) with its cards counted at home: from the first frame (its network forms
-// from scattered agents, about 3 s of sim time), one step a frame, two while you hover the corner, three once a turn is
-// asked for; a page shown again catches up half a second. Otherwise only the page you see steps.
-const WARM = { fresh: 180, again: 30 };
-function prewarm(region: number, rate = 2) {
-  const sm = desk.sims[region];
-  if (turns() && !desk.phys) desk.idle(desk.throwWorld); // the page turn's physics, ready before the turn
-  if (!turns() || !sm || sm === desk.sim || sm.ready) return;
-  if (sm.pre) { sm.rate = Math.max(sm.rate!, rate); return; }
-  Object.assign(sm, { pre: true, rate, warm: Math.max(sm.warm, sm.t < 3 ? WARM.fresh : WARM.again) });
-}
-function stepWarm() {
-  const sm = desk.sims.find((x) => x !== desk.sim && x.pre);
-  if (!sm) return;
-  const n = Math.min(sm.warm, sm.rate!);
-  if (n > 0) {
-    desk.atHome(sm.page, () => desk.writeUniforms(desk.gpu!, sm));
-    const enc = desk.gpu!.device.createCommandEncoder();
-    for (let k = 0; k < n; k++) desk.encodeStep(enc, 'gead', null, sm);
-    desk.gpu!.device.queue.submit([enc.finish()]);
-    sm.warm -= n;
-  }
-  if (sm.warm <= 0) Object.assign(sm, { pre: false, ready: true, warm: 0 });
 }
 // Without the turn the other page is just there, and the cards of the page you leave go home.
 function jump(region: number) {
@@ -316,5 +311,5 @@ function jump(region: number) {
   if (reduced && desk.gpu && desk.sim) drawStill(); // no frame loop with reduced motion: settle this page and draw it once
 }
 return { turn, clipLinks, cam, regionFromUrl, placePage, setInert, DOOR, door, dirOf, span, stepDoor, cursor, next,
-  drawStill, holdPage, rollR, restD, farD, hull, NAMES, WARM_STEPS, syncInert, stepTurn, stepWarm, prewarm };
+  drawStill, holdPage, rollR, restD, farD, hull, NAMES, WARM_STEPS, syncInert, stepTurn };
 }

@@ -19,7 +19,7 @@ export const DEVELOP_S = 2.4; // how long the print takes to develop
 
 // Lines whose width follows the picture's darkness (crossed in the darkest parts), a fine frame, perforated edges.
 function engraved(ink: string, pic: Pic, W: number, H: number, S: number, dev: number) {
-  const c = new OffscreenCanvas(W, H), x = c.getContext('2d')!, [ir, ig, ib] = rgb(ink);
+  const c = new OffscreenCanvas(W, H), x = c.getContext('2d', { willReadFrequently: true })!, [ir, ig, ib] = rgb(ink);
   x.fillStyle = `rgb(${PAPER})`; x.fillRect(0, 0, W, H);
   const m = Math.round(3.6 * S), pw = W - 2 * m, ph = H - 2 * m;
   const p = new OffscreenCanvas(pw, ph), px = p.getContext('2d', { willReadFrequently: true })!;
@@ -42,19 +42,19 @@ function engraved(ink: string, pic: Pic, W: number, H: number, S: number, dev: n
   const bite = (cx: number, cy: number) => { x.beginPath(); x.arc(cx, cy, 1.25 * S, 0, 6.2832); x.fill(); };
   for (let i = 0, n = Math.round(W / (3.8 * S)); i <= n; i++) { bite((i * W) / n, 0); bite((i * W) / n, H); }
   for (let i = 1, n = Math.round(H / (3.8 * S)); i < n; i++) { bite(0, (i * H) / n); bite(W, (i * H) / n); }
-  return { c, inset: Math.ceil(1.25 * S) + 1 }; // the print: all of it inside the bites
+  return { c, x, inset: Math.ceil(1.25 * S) + 1 }; // the print: all of it inside the bites
 }
 
 // Paints the stamp, stuck on, with its top left at (x0, y0) design px on a back drawn at S device px per design px.
 // Returns its print, developed, as the back's device px.
 export function paintStamp(x: Ctx, ink: string, pic: Pic, x0: number, y0: number, S: number): Print {
   const W = Math.round(STAMP_SIZE[0] * S), H = Math.round(STAMP_SIZE[1] * S), X = Math.round(x0 * S), Y = Math.round(y0 * S);
-  const { c, inset } = engraved(ink, pic, W, H, S * Z, S); // geometry on the unit, the engraving at device fineness
+  const { c, x: cx, inset } = engraved(ink, pic, W, H, S * Z, S); // geometry on the unit, the engraving at device fineness
   x.save(); x.setTransform(1, 0, 0, 1, 0, 0);
   x.shadowColor = 'rgba(60, 50, 30, 0.22)'; x.shadowBlur = 1.6 * S; x.shadowOffsetY = 0.5 * S;
   x.drawImage(c, X, Y);
   x.restore();
-  const w = W - 2 * inset, h = H - 2 * inset, full = c.getContext('2d')!.getImageData(inset, inset, w, h).data;
+  const w = W - 2 * inset, h = H - 2 * inset, full = cx.getImageData(inset, inset, w, h).data;
   // How much ink each pixel holds, from the channel where the ink differs most from the paper.
   const ir = rgb(ink), k = [0, 1, 2].reduce((a, b) => (Math.abs(PAPER[b] - ir[b]) > Math.abs(PAPER[a] - ir[a]) ? b : a));
   const cov = new Float32Array(w * h).map((_, i) => Math.min(1, Math.max(0, (PAPER[k] - full[i * 4 + k]) / (PAPER[k] - ir[k]))));

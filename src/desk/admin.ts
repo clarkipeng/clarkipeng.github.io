@@ -38,6 +38,7 @@ export function mountAdmin(desk: Desk) {
   let reseedTimer = 0;
   const setT = (k: string, v: number) => {
     T[k] = v;
+    desk.redraw = true;
     if ((RESEED.includes(k) || k === 'cardScale') && desk.gpu) { clearTimeout(reseedTimer); reseedTimer = setTimeout(desk.reseed, 300); } // the card scale rebuilds the desk too
     if (k.startsWith('tally')) for (const d of sources) if (d.tally) d.tally.dirty = true;
   };
@@ -61,11 +62,10 @@ export function mountAdmin(desk: Desk) {
       hook('mlog', 'Log to console', 'Logs auto quality, landings and clip playback to the console.', false),
       hook('skipIntro', 'Skip intro', 'Start with the cards in place instead of dealing them.'),
       hook('still', 'Reduced motion', 'Act as if the system asked for reduced motion.'),
-      hook('nogpu', 'No WebGPU', 'Start without WebGPU, the way browsers without it see the desk.'),
       { ...hook('load', 'GPU stress', 'Extra GPU work per agent, to test the auto quality.', true, 0), range: [0, 500, 10] },
       { key: 'intro', label: 'Intro', acts: [{ text: 'Replay', hint: 'Deal the page again from bare paper.', run: () => desk.drawFrom(desk.page, { delay: desk.INTRO_DELAY }) }] },
     ]],
-    ...(['Physics', 'Cards', 'Chips', 'Slime'] as const).map((name): [string, Row[]] => [name, params(GROUPS[name])]),
+    ...(['Light', 'Physics', 'Cards', 'Chips', 'Slime'] as const).map((name): [string, Row[]] => [name, params(GROUPS[name])]),
     ['Colors', [...style, ...colorRows(desk)]],
     ['Text', textRows(desk)],
   ];

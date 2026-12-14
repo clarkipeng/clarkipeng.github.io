@@ -91,7 +91,7 @@ function paintLid(x: Ctx, s: Card, S: number, outside: boolean) {
 
 function drawCard(s0: Card, S0: number) {
   const cw = Math.ceil(s0.w * S0), ch = Math.ceil(s0.h * S0), S = S0 * (s0.k || 1), s = design(s0);
-  const c = new OffscreenCanvas(cw, ch), x = c.getContext('2d')!;
+  const c = new OffscreenCanvas(cw, ch), x = c.getContext('2d', s0.more ? { willReadFrequently: true } : undefined)!;
   if (s.kind === 'deck') {
     (s.lid ? paintLid : paintBox)(x, s, S, false);
     return { canvas: c, mediaPx: null };
@@ -225,7 +225,15 @@ function drawBack(s0: Card, S0: number) {
     x.font = TYPE.link.font; x.fillStyle = TYPE.link.color; x.fillText(t, k.tx, k.base);
     x.strokeStyle = TOK.inkLine; penLine(x, k.tx, k.tx + k.tw, k.base + 4, s.id * 13 + i, 1.15);
   });
-  return { canvas: c, links, w, h, print };
+  const stampUV = stamp
+    ? [
+        Math.round(stamp.x * S) / (w * S),
+        Math.round(stamp.y * S) / (h * S),
+        (Math.round(stamp.x * S) + Math.round(STAMP_SIZE[0] * S)) / (w * S),
+        (Math.round(stamp.y * S) + Math.round(STAMP_SIZE[1] * S)) / (h * S),
+      ]
+    : [0, 0, 0, 0];
+  return { canvas: c, links, w, h, print, stampUV };
 }
 
 function developStamp(s: Card) {
@@ -236,18 +244,11 @@ function developStamp(s: Card) {
 function drawLidOutside(s: Card, S: number) {
   const c = new OffscreenCanvas(Math.ceil(s.w * S), Math.ceil(s.h * S));
   paintLid(c.getContext('2d')!, design(s), S * (s.k || 1), true);
-  return { canvas: c, links: [], w: s.w, h: s.h, print: null };
+  return { canvas: c, links: [], w: s.w, h: s.h, print: null, stampUV: [0, 0, 0, 0] };
 }
 const design = (s: Card): Card => (s.k && s.k !== 1 ? { ...s, w: s.w / s.k, h: s.h / s.k } : s);
 function placeBackLinks(_s: Card, links: Link[]) {
   for (const k of links) Object.assign(k.a.style, { left: k.x + 'px', top: k.y + 'px', width: k.w + 'px', height: k.h + 'px' });
-}
-function paintDomBack(s: Card) {
-  const S = Math.min(3, devicePixelRatio || 1), { canvas: oc, links } = drawBack(s, S);
-  const c = Object.assign(document.createElement('canvas'), { width: oc.width, height: oc.height });
-  c.getContext('2d')!.drawImage(oc, 0, 0);
-  s.backEl!.style.backgroundImage = `url(${c.toDataURL()})`;
-  placeBackLinks(s, links);
 }
 
 function paintPlainBack(s: Card, S: number) {
@@ -262,30 +263,45 @@ function paintPlainBack(s: Card, S: number) {
 }
 
 async function buildAtlas(g: Gpu) {
-  const S = desk.shared!.dev;
-  const drawn: ReturnType<typeof drawCard>[] = [];
-  for (const src of sources) drawn.push(drawCard(src, S));
-  const backs = sources.filter((src) => src.backEl || src.lid).map((src) => ({ src, ...(src.lid ? drawLidOutside(src, S) : drawBack(src, S)) }));
-  const plainFor = sources.filter(decked), plain = plainFor.map((s) => paintPlainBack(s, S));
-  const lf = font(500, CORNER.label * desk.view.k * S, 'Caveat'), mc = measure();
-  mc.font = lf;
-  const lw = Math.ceil(Math.max(...NAMES.map((t) => mc.measureText(t).width)) + 6 * S), lh = Math.ceil(24 * desk.view.k * S);
-  const labels = NAMES.map((t) => {
-    const c = new OffscreenCanvas(lw, lh), x = c.getContext('2d')!;
-    Object.assign(x, { font: lf, fillStyle: '#000', textAlign: 'center', textBaseline: 'middle' });
-    x.fillText(t, lw / 2, lh / 2);
-    return c;
-  });
+  const maxDim = g.device.limits.maxTextureDimension2D;
+  let S = desk.shared!.dev;
+  const packAt = (scale: number) => {
+    const drawn: ReturnType<typeof drawCard>[] = [];
+    for (const src of sources) drawn.push(drawCard(src, scale));
+    const backs = sources.filter((src) => src.backEl || src.lid).map((src) => ({ src, ...(src.lid ? drawLidOutside(src, scale) : drawBack(src, scale)) }));
+    const plainFor = sources.filter(decked), plain = plainFor.map((s) => paintPlainBack(s, scale));
+    const lf = font(500, CORNER.label * desk.view.k * scale, 'Caveat'), mc = measure();
+    mc.font = lf;
+    const lw = Math.ceil(Math.max(...NAMES.map((t) => mc.measureText(t).width)) + 6 * scale), lh = Math.ceil(24 * desk.view.k * scale);
+    const labels = NAMES.map((t) => {
+      const c = new OffscreenCanvas(lw, lh), x = c.getContext('2d')!;
+      Object.assign(x, { font: lf, fillStyle: '#000', textAlign: 'center', textBaseline: 'middle' });
+      x.fillText(t, lw / 2, lh / 2);
+      return c;
+    });
+    const extra = [...plain, ...labels];
+    const allCanvases = [...drawn, ...backs, ...extra.map((c) => ({ canvas: c }))];
+    const tryWidth = (wLim: number) => {
+      let x = 0, y = 0, rowH = 0;
+      const places = allCanvases.map(({ canvas: c }) => {
+        if (x + c.width > wLim) { x = 0; y += rowH + 2; rowH = 0; }
+        const p = { x, y }; x += c.width + 2; rowH = Math.max(rowH, c.height); return p;
+      });
+      return { AW: wLim, AH: Math.max(1, y + rowH), places };
+    };
+    let layout = tryWidth(Math.min(4096, maxDim));
+    if (layout.AH > maxDim && maxDim > 4096) layout = tryWidth(Math.min(8192, maxDim));
+    if (layout.AH > maxDim && maxDim > 8192) layout = tryWidth(maxDim);
+    return { drawn, backs, plainFor, extra, lw, lh, ...layout };
+  };
+  let packed = packAt(S);
+  if (packed.AH > maxDim) {
+    S *= Math.sqrt(maxDim / (packed.AH * 1.05));
+    packed = packAt(S);
+  }
+  const { drawn, backs, plainFor, extra, lw, lh, AW, AH, places } = packed;
   desk.shared!.label = { hw: lw / 2 / S, hh: lh / 2 / S };
-  const AW = Math.min(4096, g.device.limits.maxTextureDimension2D);
-  let x = 0, y = 0, rowH = 0;
-  const extra = [...plain, ...labels];
-  const places = [...drawn, ...backs, ...extra.map((c) => ({ canvas: c }))].map(({ canvas: c }) => {
-    if (x + c.width > AW) { x = 0; y += rowH + 2; rowH = 0; }
-    const p = { x, y }; x += c.width + 2; rowH = Math.max(rowH, c.height); return p;
-  });
-  const AH = y + rowH;
-  const atlas = g.device.createTexture({ size: [AW, AH], format: 'rgba8unorm', usage: 0x04 | 0x02 | 0x10 });
+  const atlas = g.device.createTexture({ size: [AW, Math.min(AH, maxDim)], format: 'rgba8unorm-srgb', usage: 0x04 | 0x02 | 0x10 });
   drawn.forEach(({ canvas: c, mediaPx }, i) => {
     const p = places[i], src = sources[i];
     g.device.queue.copyExternalImageToTexture({ source: c }, { texture: atlas, origin: p }, [c.width, c.height]);
@@ -296,9 +312,10 @@ async function buildAtlas(g: Gpu) {
     src.uv = [p.x / AW, p.y / AH, (p.x + uw * S) / AW, (p.y + uh * S) / AH];
     src.mediaUV = mediaPx ? [mediaPx.x / (src.w * S), mediaPx.y / (src.h * S), (mediaPx.x + mediaPx.w) / (src.w * S), (mediaPx.y + mediaPx.h) / (src.h * S)] : [0, 0, 0, 0];
   });
-  backs.forEach(({ src, canvas: c, links, print }, i) => {
+  backs.forEach(({ src, canvas: c, links, print, stampUV }, i) => {
     const p = places[drawn.length + i];
     src.print = print && { ...print, x: p.x + print.x, y: p.y + print.y };
+    src.stampUV = stampUV;
     g.device.queue.copyExternalImageToTexture({ source: c }, { texture: atlas, origin: p }, [c.width, c.height]);
     const t = src.kind === 'deck' ? BOX_T * (src.k || 1) : 0;
     src.buv = [p.x / AW, p.y / AH, (p.x + (src.w - t) * S) / AW, (p.y + (src.h - t) * S) / AH];
@@ -316,5 +333,5 @@ async function buildAtlas(g: Gpu) {
   for (const src of sources) if (src.more) tallySetup(src);
 }
 
-return { backLayout, paintDomBack, design, BOX_NAMES, coverRect, buildAtlas, drawBack, drawCard, developStamp };
+return { backLayout, design, BOX_NAMES, coverRect, buildAtlas, drawBack, drawCard, developStamp };
 }

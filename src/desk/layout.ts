@@ -1,9 +1,11 @@
 import { currentDesk, type Desk } from './state.ts';
-import { PHONE, EYE_F, clamp, REF_W, REF_H, TOK, lin, PAPER, CORNER } from './tunables.ts';
-import { type Chain, NS } from './note.ts';
+import { PHONE, clamp, REF_W, REF_H, TOK, lin, PAPER, CORNER } from './tunables.ts';
+import { type Chain, NS, paperChain } from './note.ts';
 import type { Body as PBody } from './physics.ts';
 import type { Mark, TallySurface } from './tally.ts';
 import type { Print } from './stamp.ts';
+import { type Motion, REST, setMotion, unstow } from './motion.ts';
+import { EYE_F, depthScale, project } from './camera.ts';
 
 // ---------- types ----------
 
@@ -13,8 +15,8 @@ export type V3 = number[]; // [x, y, z]
 export interface Rect { x: number; y: number; w: number; h: number }
 // A card's size and what it shows, for one width (cardBox, fitCard; design px).
 export interface CardBox { w: number; h: number; media: Rect | null; lines?: string[]; sub?: string; titled?: boolean; baseline?: number }
-export interface OutFlight { out: true; in?: undefined; at: number; x: number; y: number; r: number; deck: Card; ur: number; x0?: number; y0?: number; r0?: number; slotIdx?: number; launched?: boolean }
-export interface InFlight { in: true; out?: undefined; deck: Card; at: number; dur: number; open: boolean; say: string; x0?: number; y0?: number; r0?: number; slotIdx?: number; launched?: boolean; inside?: boolean }
+export interface OutFlight { out: true; in?: undefined; at: number; x: number; y: number; r: number; deck: Card; ur: number; x0?: number; y0?: number; z0?: number; r0?: number; slotIdx?: number; launched?: boolean }
+export interface InFlight { in: true; out?: undefined; deck: Card; at: number; dur: number; open: boolean; say: string; x0?: number; y0?: number; z0?: number; r0?: number; phi0?: number; poised?: boolean; aligned?: boolean; slotIdx?: number; waitT?: number; launched?: boolean; inside?: boolean }
 type Flight = OutFlight | InFlight;
 // A tween of one value (the card box's tuck).
 interface Tween { at: number; from: number; to: number; t: number; dur: number; ease: Ease }
@@ -35,29 +37,28 @@ export interface Card {
   slot: { x: number; y: number; w: number; r: number } | null; baseW: number; order: number; more: boolean; lid: boolean;
   overflow: boolean; shape: number;
   x: number; y: number; w: number; h: number; rot: number; home: number; lift: number;
-  hover: number; hoverOn: boolean; z: number; dragging: boolean;
-  rel: number; flying: boolean;
-  dragTarget?: { cx: number; cy: number; lx: number; ly: number; yaw: number } | null;
+  hover: number; hoverOn: boolean; z: number; readonly motion: Motion; // written only by motion.ts
+  rel: number;
   hoverAnchor?: [number, number, number, number, number, number] | null;
   flipActive?: boolean; flipU?: number; flipFrom?: number; flipX?: number; flipY?: number; pvy?: number; pvz?: number;
-  falling?: boolean;
   tossed?: boolean; tossedT?: number; pageLaunched?: boolean; fade?: number; eat?: number; exit?: number[] | null;
-  videoSrc?: string; ts?: number;
+  ts?: number; pileSlot?: number;
+  domW?: number; domH?: number; domZ?: number; domTf?: string; domTo?: string;
   // layout
   k: number; media: Rect | null; lines?: string[]; sub?: string; titled?: boolean; baseline?: number; px?: number; py?: number;
   // the desk
-  fly?: Flight | null; kb?: { tx: number; ty: number } | null; keyHeld?: boolean; keyTimer?: number;
-  ch?: Chain | null; over?: boolean; snap?: number; squash: number; squashV: number;
+  fly?: Flight | null;
+  ch?: Chain | null; over?: boolean; snap?: number; squash: number; squashV: number; wasAwake?: boolean;
   said?: number; rotFrom: number; rotTo: number;
   focused?: boolean; gone?: boolean;
   // media
   playlist: Clip[] | null; player?: InstanceType<Desk['Player']>;
   // the atlas (buildAtlas)
-  atlasAt: { x: number; y: number }; uv: number[]; buv: number[]; puv: number[]; mediaUV: number[]; raster: OffscreenCanvas;
+  atlasAt: { x: number; y: number }; uv: number[]; buv: number[]; puv: number[]; mediaUV: number[]; stampUV?: number[]; raster: OffscreenCanvas;
   print?: Print | null; dev: number; // its stamp's print in the atlas, and how far it has developed (0 to 1)
   // a card box
   spot: number; spotY?: number; wait?: number; dropping?: boolean; dealOnTouch?: boolean; peekT?: number;
-  pile: Card[]; lidT: number; dirty: boolean; bx: Tween; room: { pw: number; ph: number };
+  pile: Card[]; lidT: number; lidPrev?: number; dirty: boolean; bx: Tween; room: { pw: number; ph: number };
   body?: PBody | null; flaps?: PBody[] | null; noteSplit?: boolean; tally?: Tally; outFor: number; gatherAsk: boolean; drawAsk: { all: boolean } | null;
   welcome?: boolean; near?: boolean;
 }
@@ -110,11 +111,10 @@ const sources = [...desk.root.querySelectorAll<HTMLElement>('.src')].map((el, id
     contain: d.fit === 'contain', // a paper figure shows whole, on a white mat, instead of filling its window
     slot: d.slot ? { x: sx, y: sy, w: sw, r: sr } : null, baseW: sw, order: Number(d.order), more: el.classList.contains('more'), lid: el.classList.contains('lid'),
     overflow: !d.slot && !el.classList.contains('deck'), shape: +(d.shape || 1.5), // width / height: every card keeps its own shape, its longest side at the shared cap
-    videoSrc: d.video,
     x: 0, y: 0, w: 0, h: 0, rot: sr, home: sr, lift: 0,
-    hover: 0, hoverOn: false, z: id, dragging: false,
-    rel: 1e3, flying: false, dev: 0,
-  } as Card; // the rest: see Card
+    hover: 0, hoverOn: false, z: id, motion: REST,
+    rel: 1e3, dev: 0, squash: 0, squashV: 0, lidT: 0, outFor: 0, pile: [], dirty: false, gatherAsk: false, drawAsk: null,
+  } as unknown as Card; // the rest: see Card
 });
 desk.view = { w: innerWidth, h: innerHeight, phone: innerWidth < PHONE, k: 1, docH: innerHeight, dpr: 1 };
 desk.nameBox = null; // CSS px: { x, baseline, size }
@@ -216,6 +216,7 @@ function wrapLines(text: string, maxW: number, font: string) {
 }
 
 function layout() {
+  desk.cancelInteractions?.();
   desk.endFlights(); // a new layout puts every card in its place
   for (const s of sources) s.frame = s.focus ?? s.baseFrame;
   const vw = document.documentElement.clientWidth, vh = innerHeight;
@@ -223,6 +224,7 @@ function layout() {
   body.classList.toggle('phone', phone);
   body.classList.toggle('desk', !phone);
   desk.view = { ...desk.view, w: vw, h: vh, phone };
+  desk.page = desk.dest = phone ? 0 : desk.regionFromUrl();
   if (!phone) {
     const k = clamp(Math.min(vw / REF_W, vh / REF_H), 0.62, 1.35);
     desk.view.k = k; desk.view.docH = vh;
@@ -247,6 +249,14 @@ function layout() {
     for (const s of sources) if (!s.slot && s.kind !== 'deck' && desk.dealing) { const d = desk.pageDeck(s.region)!; Object.assign(s, { x: d.x, y: d.y, rot: d.rot }); } // a card without a slot waits on its deck
     for (const r of [0, 1]) desk.pileUp(r); // each deck holds its page's cards that are not on the desk
   } else {
+    for (const s of sources) {
+      if (s.more) s.pile = [];
+      if (s.kind !== 'deck') {
+        unstow(s); setMotion(s, REST);
+        Object.assign(s, { tossed: false, over: false, snap: 0, flipActive: false });
+        s.el.inert = false;
+      }
+    }
     const pad = 22;
     desk.view.labelY = 0;
     desk.nameBox = { x: pad, baseline: 30 + 44 * 0.8, size: 44 };
@@ -294,83 +304,107 @@ function layout() {
     s.slot = { x: ((x - s.region * desk.view.w) / desk.view.w) * REF_W, y: (y / desk.view.h) * REF_H, w: s.baseW, r };
     Object.assign(s, { x, y, rot: r, home: r });
   }
-  desk.turn.on = false; desk.clipLinks(); // a turn in progress just ends
-  desk.cam.x = desk.view.phone ? 0 : desk.regionFromUrl() * desk.view.w; desk.placePage(); desk.setInert(desk.regionFromUrl()); placeDoor();
+  desk.turn.on = false; desk.clipLinks();
+  desk.cam.x = desk.view.phone ? 0 : desk.page * desk.view.w; desk.placePage(); desk.setInert(desk.page); placeDoor();
   for (const s of sources) {
-    if (s.media) {
-      const [z, px, py] = s.frame, v = 1 / z;
-      Object.assign(s.img!.style, { height: s.media.h + 'px', objectPosition: `${px * 100}% ${py * 100}%`, // a card with media has its image
-        objectViewBox: z > 1 ? `inset(${py * (1 - v) * 100}% ${(1 - px) * (1 - v) * 100}% ${(1 - py) * (1 - v) * 100}% ${px * (1 - v) * 100}%)` : '' });
-      const m = s.media; // the DOM still and the no-WebGPU fallback take the same film frame
-      for (const [k, v] of [['--fx', m.x], ['--ft', m.y], ['--fb', s.h / (s.k || 1) - m.y - m.h]] as const) s.el.style.setProperty(k, v + 'px');
-    }
-    if (!desk.gpu && s.flipTo) desk.paintDomBack(s); // the still fallback's open backs follow the new size
+    if (hinged(s) && (s.ch || s.flipTo)) s.ch = s.flipTo ? paperChain(NS, paperL(s), 1) : null;
     placeDom(s);
   }
 }
 
-// The corner's DOM: its hit area and focus ring (a triangle over the fold, hovered or not), and without WebGPU the fold
-// itself, drawn flat: the sliver underneath, the flap, and the label on it.
+// The corner's DOM: its hit area and focus ring over the WebGPU-drawn corner fold.
 function placeDoor() {
   const k = desk.view.k, c = CORNER.size * k * Math.SQRT2, S = Math.ceil((2 * (CORNER.size + CORNER.lift) - Math.PI * desk.DOOR.R + 14) * k * Math.SQRT2);
-  // The focus ring traces the folded corner at rest, 3 px out: the flap's edges out to its tip, and the page's edges.
   const m = 3, tip = S - ((2 * CORNER.size - Math.PI * desk.DOOR.R) * k) / Math.SQRT2 - m * Math.SQRT2;
   const svg = doorEl.querySelector('svg')!, set = (sel: string, d: string) => svg.querySelector(sel)!.setAttribute('d', d);
   for (const [a, v] of [['width', S], ['height', S], ['viewBox', `0 0 ${S} ${S}`]]) svg.setAttribute(String(a), String(v));
   const ch = (CORNER.size + CORNER.lift) * k * Math.SQRT2, tipH = S - ((2 * (CORNER.size + CORNER.lift) - Math.PI * desk.DOOR.R) * k) / Math.SQRT2;
-  set('.hit', `M${S} ${S - ch}L${tipH} ${tipH}L${S - ch} ${S}H${S}Z`); // the pointer's area: the fold as drawn when hovered (the sliver and the flap), not the larger triangle
+  set('.hit', `M${S} ${S - ch}L${tipH} ${tipH}L${S - ch} ${S}H${S}Z`);
   set('.ring', `M${S - m} ${S - c - m}L${tip} ${tip}L${S - c - m} ${S - m}H${S - m}Z`);
-  // Without WebGPU the fold itself, flat, from the corner's state: it lifts and leans toward the pointer like the drawn one
-  // (the sliver under it, the flap reflected over the fold, the label printed on the flap).
-  const d = desk.door.d || CORNER.size * k, a = desk.door.a, [dx, dy] = desk.dirOf(a), far = 2 * d - Math.PI * desk.DOOR.R * k;
-  const B = [S - d / Math.cos(a), S], Rt = [S, S - d / Math.sin(a)], tipF = [S + far * dx, S + far * dy], P = (q: number[]) => `${q[0].toFixed(1)} ${q[1].toFixed(1)}`;
-  set('.sliver', `M${P(Rt)}L${S} ${S}L${P(B)}Z`); set('.flap', `M${P(Rt)}L${P(tipF)}L${P(B)}Z`);
-  const t = svg.querySelector('text')!, at = far - (CORNER.size - Math.PI * desk.DOOR.R - 4 - 12) * k, cx = S + at * dx, cy = S + at * dy;
-  Object.assign(t.style, { fontSize: CORNER.label * k + 'px' });
-  for (const [n, v] of [['x', cx], ['y', cy], ['transform', `rotate(${(-45 - (2 * (a - Math.PI / 4) * 180) / Math.PI).toFixed(2)} ${cx} ${cy})`]]) t.setAttribute(String(n), String(v));
 }
-// No frame loop without WebGPU: the flat corner runs its own while it moves.
-let flatDoor = 0;
-function animateFlatDoor() {
-  if (desk.gpu || flatDoor || !body.classList.contains('nogpu')) return;
-  let last = performance.now();
-  const tick = (now: number) => {
-    const d0 = desk.door.d, a0 = desk.door.a;
-    desk.stepDoor(Math.min(0.05, (now - last) / 1000)); last = now; placeDoor();
-    flatDoor = Math.abs(desk.door.d - d0) + Math.abs(desk.door.a - a0) > 1e-3 ? requestAnimationFrame(tick) : 0;
-  };
-  flatDoor = requestAnimationFrame(tick);
-}
-// The DOM box (hit area and focus ring) follows the drawn card: a card is one size wherever it is (lifted or not), so
-// only the box's nudge squash scales it; the 3D tilt is left out.
+
+const DOM_POS = new Float64Array(3), DOM_ROT = new Float64Array(9);
+// The DOM box (focus ring and flipped-card .back link hit areas) follows the drawn 3D card via exact project3 homography.
 function placeDom(s: Card) {
-  let sc = 1 - 0.014 * (s.squash || 0), x = s.x, y = s.y;
-  const r = s.rot;
-  const k = s.k || 1, w = s.w / k, h = s.h / k;
-  if (desk.gpu && !desk.view.phone && !s.more && s.lift > 0.001) {
-    const ox = s.region * desk.view.w, [ex, ey] = desk.eyeOf();
-    const z = Math.max(0.4, desk.T.cardThick * desk.view.k) + s.lift * desk.T.lift, p = EYE_F / Math.max(EYE_F - z, 40);
-    x = ox + ex + (x - ox - ex) * p; y = ey + (y - ey) * p; sc *= p;
+  const sc0 = 1 - 0.014 * (s.squash || 0), k = s.k || 1, w = s.w / k, h = s.h / k, zi = Math.round(s.z);
+  if (s.domW !== w) { s.domW = w; s.el.style.width = w + 'px'; }
+  if (s.domH !== h) { s.domH = h; s.el.style.height = h + 'px'; }
+  if (s.ts !== desk.TS) { s.ts = desk.TS; s.el.style.setProperty('--ts', String(desk.TS)); }
+  if (s.domZ !== zi) { s.domZ = zi; s.el.style.zIndex = String(zi); }
+  const gpu3D = !!desk.gpu && !desk.view.phone && !s.more;
+  if (hinged(s) && s.backEl) placeFold(s, gpu3D);
+  const noteCh = hinged(s) && s.ch;
+  const Ld = Math.max(1, h - STRIP);
+  const noteOpen3D = gpu3D && noteCh && !!s.flipTo && s.ch!.x[2 * s.ch!.n] < -0.5 * Ld;
+  if (gpu3D && (!noteCh || noteOpen3D) && desk.bodyPose(s, DOM_POS, DOM_ROT)) {
+    const ox = s.region * desk.view.w, px = DOM_POS[0] - ox, py = DOM_POS[1], pz = Math.min(DOM_POS[2], 1200);
+    const [eyeX, eyeY] = desk.eyeOf(), hd = Math.max(0.4, desk.T.cardThick * desk.view.k);
+    const hw = (s.w / 2) * sc0, hh = (s.h / 2) * sc0;
+    const nx = DOM_ROT[2], ny = DOM_ROT[5], nz = DOM_ROT[8];
+    let p0x: number, p0y: number, p0z: number, ux: number, uy: number, uz: number, vx: number, vy: number, vz: number;
+    if (noteOpen3D) {
+      const np = noteProfile(s), yh = (STRIP * k - s.h / 2) * sc0;
+      const ly1 = yh + np[14 * 4] * sc0, lz1 = (np[14 * 4 + 1] + 0.8) * sc0 + 0.4;
+      const ly2 = yh + np[6 * 4] * sc0, lz2 = (np[6 * 4 + 1] + 0.8) * sc0 + 0.4;
+      const dly = (ly2 - ly1) / (0.5 * Ld), dlz = (lz2 - lz1) / (0.5 * Ld);
+      const l0x = -hw, l0y = ly1 - dly * (0.125 * Ld), l0z = lz1 - dlz * (0.125 * Ld);
+      p0x = px + DOM_ROT[0] * l0x + DOM_ROT[1] * l0y + nx * l0z;
+      p0y = py + DOM_ROT[3] * l0x + DOM_ROT[4] * l0y + ny * l0z;
+      p0z = pz + DOM_ROT[6] * l0x + DOM_ROT[7] * l0y + nz * l0z;
+      const su = (2 * hw) / Math.max(w, 1e-3);
+      ux = DOM_ROT[0] * su; uy = DOM_ROT[3] * su; uz = DOM_ROT[6] * su;
+      vx = DOM_ROT[1] * dly + nx * dlz; vy = DOM_ROT[4] * dly + ny * dlz; vz = DOM_ROT[7] * dly + nz * dlz;
+    } else {
+      const top = (eyeX - px) * nx + (eyeY - py) * ny + (EYE_F - pz) * nz >= 0 ? 1 : -1;
+      const l0x = -top * hw, l0y = -hh, l0z = top * hd;
+      p0x = px + DOM_ROT[0] * l0x + DOM_ROT[1] * l0y + nx * l0z;
+      p0y = py + DOM_ROT[3] * l0x + DOM_ROT[4] * l0y + ny * l0z;
+      p0z = pz + DOM_ROT[6] * l0x + DOM_ROT[7] * l0y + nz * l0z;
+      const su = (top * 2 * hw) / Math.max(w, 1e-3), sv = (2 * hh) / Math.max(h, 1e-3);
+      ux = DOM_ROT[0] * su; uy = DOM_ROT[3] * su; uz = DOM_ROT[6] * su;
+      vx = DOM_ROT[1] * sv; vy = DOM_ROT[4] * sv; vz = DOM_ROT[7] * sv;
+    }
+    const kx = (eyeX + ox) / EYE_F, ky = eyeY / EYE_F, kz = 1 / EYE_F;
+    const m00 = ux - kx * uz, m10 = uy - ky * uz, m30 = -kz * uz;
+    const m01 = vx - kx * vz, m11 = vy - ky * vz, m31 = -kz * vz;
+    const m03 = p0x + ox - kx * p0z, m13 = p0y - ky * p0z, m33 = 1 - kz * p0z;
+    const tf = `matrix3d(${m00.toFixed(6)},${m10.toFixed(6)},0,${m30.toFixed(7)},${m01.toFixed(6)},${m11.toFixed(6)},0,${m31.toFixed(7)},0,0,1,0,${m03.toFixed(3)},${m13.toFixed(3)},0,${m33.toFixed(6)})`;
+    if (s.domTo !== '0 0') { s.domTo = '0 0'; s.el.style.transformOrigin = '0 0'; }
+    if (s.domTf !== tf) { s.domTf = tf; s.el.style.transform = tf; }
+    return;
   }
-  s.el.style.width = w + 'px'; s.el.style.height = h + 'px';
-  s.el.style.transform = `translate(${(x - w / 2).toFixed(2)}px, ${(y - h / 2).toFixed(2)}px) rotate(${r.toFixed(3)}deg) scale(${(sc * k).toFixed(4)})`;
-  if (s.ts !== desk.TS) { s.ts = desk.TS; s.el.style.setProperty('--ts', String(desk.TS)); } // the DOM still's captions take the same type
-  s.el.style.zIndex = String(Math.round(s.z));
-  if (hinged(s) && s.backEl) placeFold(s);
+  let sc = sc0, x = s.x, y = s.y;
+  if (gpu3D) {
+    const ox = s.region * desk.view.w, [ex, ey] = desk.eyeOf(), hd = Math.max(0.4, desk.T.cardThick * desk.view.k);
+    const z = Math.min(1200, s.body ? s.body.x[2] : hd + s.lift * desk.T.lift) + hd;
+    [x, y] = project(ex, ey, x - ox, y, z); x += ox; sc *= depthScale(z);
+  }
+  const rotDeg = gpu3D && s.body ? (Math.atan2(-s.body.R[1], s.body.R[4]) * 180) / Math.PI : s.rot;
+  const tf = `translate(${(x - w / 2).toFixed(2)}px, ${(y - h / 2).toFixed(2)}px) rotate(${rotDeg.toFixed(3)}deg) scale(${(sc * k).toFixed(4)})`;
+  if (s.domTo !== '') { s.domTo = ''; s.el.style.transformOrigin = ''; }
+  if (s.domTf !== tf) { s.domTf = tf; s.el.style.transform = tf; }
 }
-// The note lying folded over its strip: its hit area and its back (the links; without WebGPU the drawn back) move up
-// onto the sheet, and the back's strip band (under the strip, never seen) is cut off. Design px.
-function placeFold(s: Card) {
-  const k = s.k || 1, C = s.flip === 1 && s.ch ? STRIP + s.ch.x[2 * s.ch.n] : 0;
-  const backEl = s.backEl!; // placeDom calls this only for the note with its back
-  backEl.style.transform = C ? `translateY(${C}px)` : '';
-  backEl.style.clipPath = C ? `inset(0 0 ${STRIP}px)` : '';
-  Object.assign(s.hit.style, { top: C ? C + 'px' : '', bottom: C ? s.h / k - STRIP + 'px' : '' });
+
+function placeFold(s: Card, gpu3D: boolean) {
+  const k = s.k || 1, L = Math.max(1, s.h / k - STRIP), tip = s.flipTo && s.ch ? s.ch.x[2 * s.ch.n] : 0;
+  const open = tip < -0.5 * L, C = open ? STRIP + tip : 0, sy = open ? -tip / L : 1;
+  const backEl = s.backEl!;
+  if (gpu3D) {
+    backEl.style.transformOrigin = '';
+    backEl.style.transform = '';
+    backEl.style.clipPath = open ? `inset(0 0 ${STRIP}px)` : '';
+    Object.assign(s.hit.style, { top: '', bottom: open ? STRIP + 'px' : '' });
+    return;
+  }
+  backEl.style.transformOrigin = open ? '0 0' : '';
+  backEl.style.transform = open ? `translateY(${C.toFixed(2)}px) scaleY(${sy.toFixed(4)})` : '';
+  backEl.style.clipPath = open ? `inset(0 0 ${STRIP}px)` : '';
+  Object.assign(s.hit.style, { top: open ? C + 'px' : '', bottom: open ? L + 'px' : '' });
 }
 
 // ---------- color ----------
 
 const absorbance = (ink: number[]) => ink.map((c, i) => -Math.log(Math.max(lin(c), 0.045) / lin(PAPER[i])));
-return { sources, doorEl, pageEl, linksEl, animateFlatDoor, placeDom, hinged, paperL, nameEl, taglineEl, BOX_T,
+return { sources, doorEl, pageEl, linksEl, placeDom, hinged, paperL, nameEl, taglineEl, BOX_T,
   measure, body, capped, STRIP, CAP_LH, canvas, regionLabel, absorbance, noteProfile, noteMesh, layout };
 }

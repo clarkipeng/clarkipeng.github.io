@@ -160,7 +160,7 @@ export class Body {
     for (let ci = 0; ci < n; ci++) { const w = hi[ci] - lo[ci]; if (w <= 0) continue; m += w; sx += w * px[ci]; sy += w * py[ci]; sz += w * mz(ci); }
     this.m = m;
     this.lo0.set(lo); this.hi0.set(hi);
-    if (m < 1e-6) return;
+    if (m < 1e-6) { this.freeze(world); return; }
     const c = [sx / m, sy / m, sz / m];
     let xx = 0, yy = 0, zz = 0, foot = 0;
     const colSpread = (this.cell * this.cell) / 12;
@@ -252,8 +252,8 @@ export class Body {
     const qr = -(w0 * Rd[c0] + w1 * Rd[c1] + w2 * Rd[c2] + w3 * Rd[c3]) + over;
     const drx = ((1 - b) * (Rd[c0] - Rd[c1]) + b * (Rd[c2] - Rd[c3])) / this.cell;
     const dry = ((1 - a) * (Rd[c0] - Rd[c2]) + a * (Rd[c1] - Rd[c3])) / this.cell;
-    const rl = Math.hypot(drx, dry) || Math.hypot(x, y) || 1;
-    const ux = Math.hypot(drx, dry) > 1e-4 ? drx / rl : (x || 1) / rl, uy = Math.hypot(drx, dry) > 1e-4 ? dry / rl : y / rl;
+    const gradL = Math.hypot(drx, dry), xyL = Math.hypot(x, y) || 1;
+    const ux = gradL > 1e-4 ? drx / gradL : (x || 1) / xyL, uy = gradL > 1e-4 ? dry / gradL : y / xyL;
     const cMid = (w0 * (this.lo[c0] + this.hi[c0]) + w1 * (this.lo[c1] + this.hi[c1]) + w2 * (this.lo[c2] + this.hi[c2]) + w3 * (this.lo[c3] + this.hi[c3])) * 0.5;
     const cHalf = Math.max(0.38, (w0 * (this.hi[c0] - this.lo[c0]) + w1 * (this.hi[c1] - this.lo[c1]) + w2 * (this.hi[c2] - this.lo[c2]) + w3 * (this.hi[c3] - this.lo[c3])) * 0.5 * S.t + 0.28);
     const hx = w0 * H[k + 1] + w1 * H[k1 + 1] + w2 * H[k2 + 1] + w3 * H[k3 + 1], hy = w0 * H[k + 2] + w1 * H[k1 + 2] + w2 * H[k2 + 2] + w3 * H[k3 + 2];
@@ -263,7 +263,8 @@ export class Body {
     const qz = (s * dz) / l - cHalf, fx = (-hx / l) * s, fy = (-hy / l) * s, fz = s / l;
     if (qr > 0 || qz > 0) {
       const p = Math.max(qr, 0), q = Math.max(qz, 0), d = Math.sqrt(p * p + q * q);
-      io[0] = (p * ux + q * fx) / d; io[1] = (p * uy + q * fy) / d; io[2] = (q * fz) / d; io[3] = d;
+      const nx = p * ux + q * fx, ny = p * uy + q * fy, nz = q * fz, nl = Math.hypot(nx, ny, nz) || 1;
+      io[0] = nx / nl; io[1] = ny / nl; io[2] = nz / nl; io[3] = d;
       io[4] = faceLock ? s : q >= p * 0.35 || (qr <= 0 && qz > -0.25) ? s : 2 * s;
     } else if (faceLock || qz >= qr || qz > -0.35 * cHalf) {
       io[0] = fx; io[1] = fy; io[2] = fz; io[3] = qz; io[4] = s;
@@ -351,7 +352,7 @@ export function createChips(P: ChipTunables, world: () => World) {
           if (!b.landed) continue;
           const hz0 = H[ci * 3] + (lo[ci] - 0.5) * t, hz1 = H[ci * 3] + (hi[ci] - 0.5) * t;
           const zc = base + R[6] * b.px[ci] + R[7] * b.py[ci], z0 = zc + R[8] * hz0, z1 = zc + R[8] * hz1;
-          const slopeDrop = 0.5 * b.cell * Math.hypot(R[6] + R[8] * H[ci * 3 + 1], R[7] + R[8] * H[ci * 3 + 2]);
+          const slopeDrop = 0.75 * b.cell * Math.hypot(R[6] + R[8] * H[ci * 3 + 1], R[7] + R[8] * H[ci * 3 + 2]) + 0.12;
           const z = Math.max(0, Math.min(z0, z1) - slopeDrop);
           if (z > P.chipBand) continue;
           under = z0 <= z1;
@@ -422,7 +423,7 @@ export function createChips(P: ChipTunables, world: () => World) {
     }
     if (out.length) b.id = nextId++; // a new id draws it afresh in the frame its pieces first show, so no piece shows twice
   }
-  function remove(b: Body) { world().remove(b.p); bodies.splice(bodies.indexOf(b), 1); }
+  function remove(b: Body) { world().remove(b.p); const idx = bodies.indexOf(b); if (idx >= 0) bodies.splice(idx, 1); }
 
   // Cracks a chip along a jagged starch fracture line through local (lx, ly), splitting it into 3D fragments via split().
   function fracture(b: Body, lx = 0, ly = 0) {
@@ -435,6 +436,7 @@ export function createChips(P: ChipTunables, world: () => World) {
     const gen = (b.fractures = (b.fractures || 0) + 1), r = rng(b.S.seed ^ (gen * 0x9e37));
     const ang = Math.hypot(lx - mx, ly - my) > 3 ? Math.atan2(ly - my, lx - mx) + Math.PI / 2 + (r() - 0.5) * 0.7 : r() * Math.PI;
     const nx = Math.cos(ang), ny = Math.sin(ang), ph1 = r() * 6.28, ph2 = r() * 6.28;
+    const prevLo = b.lo.slice(), prevHi = b.hi.slice(), prevCrumb = b.crumb.slice();
     for (let ci = 0; ci < CN * CN; ci++) {
       if (!b.colSolid(ci)) continue;
       const dx = b.px[ci] - ax, dy = b.py[ci] - ay, s = -dx * ny + dy * nx;
@@ -443,8 +445,11 @@ export function createChips(P: ChipTunables, world: () => World) {
     }
     const out: Body[] = [], W = world();
     split(b, out);
+    if (!out.length) {
+      b.lo.set(prevLo); b.hi.set(prevHi); b.crumb.set(prevCrumb);
+      return false;
+    }
     b.props(W, P);
-    if (!out.length) return false;
     bodies.push(...out);
     const wnx = b.R[0] * nx + b.R[1] * ny, wny = b.R[3] * nx + b.R[4] * ny;
     for (const p of [b, ...out]) if (!p.frozen) {

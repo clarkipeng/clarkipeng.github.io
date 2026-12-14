@@ -5,7 +5,7 @@
 // stands things on (the page's top surface, as a mesh) and every body, from a camera that orbits the page as you drag in
 // it. Loaded only when switched on; returns its stop.
 import { currentDesk } from './state.ts';
-import { EYE_F } from './tunables.ts';
+import { project } from './camera.ts';
 
 const GRID = 20, LEVELS = [0.5, 15, 40, 80];
 const FADE = 8, MESH = 30;
@@ -23,8 +23,8 @@ export function showColliders() {
   const hits: number[] = [];
   let frameN = 0, seen = -1, zs = new Float64Array(0);
   const view = (x0: number, x: number, y: number, z: number): [number, number] => {
-    const [eyeX, eyeY] = desk.eyeOf(), q = EYE_F / Math.max(EYE_F - z, 40);
-    return [eyeX + (x - x0 - eyeX) * q, eyeY + (y - eyeY) * q];
+    const [eyeX, eyeY] = desk.eyeOf();
+    return project(eyeX, eyeY, x - x0, y, z);
   };
   // The paper's height on a coarse grid, then each level's contour (marching squares, one segment per crossed cell).
   const paper = (x0: number, sheet: { at(o: Float64Array): void }) => {

@@ -10,7 +10,7 @@ const PAPER = { h: 1 / 480, drag: 0.03, bend: 80 };
 export interface SheetOptions {
   state: (t: number, out: Float64Array) => void;
   rollR: (d: number) => number;
-  model: () => number;
+  sim?: () => boolean;
   gravity?: () => number;
   lift?: () => number;
 }
@@ -25,11 +25,13 @@ export interface Sheet extends Surface {
   at(out: Float64Array, vel?: boolean, z?: number): void;
 }
 
-export function createSheet({ state, rollR, model, gravity = () => 0, lift = () => 0.15 }: SheetOptions): Sheet {
+export function createSheet({ state, rollR, sim: useSim = () => false, gravity = () => 0, lift = () => 0.15 }: SheetOptions): Sheet {
   const N = NODES, X = new Float64Array(N), Z = new Float64Array(N), M = new Float64Array(N), TH = new Float64Array(N);
   const BX = new Float64Array(N), BZ = new Float64Array(N);
+  const segMinX = new Float64Array(N), segMaxX = new Float64Array(N), segMinZ = new Float64Array(N), segMaxZ = new Float64Array(N);
+  const segFlat = new Uint8Array(N);
   const A = new Float64Array(3), B = new Float64Array(3), q = new Float64Array(3), was = new Float64Array(2 * N);
-  let ox = 0, W = 0, H = 0, S = 1, bdx = -1, bdy = 0, ch: Chain | null = null, simT = -1, simD0 = NaN;
+  let ox = 0, W = 0, H = 0, S = 1, bdx = -1, bdy = 0, ch: Chain | null = null, simT = -1, simD0 = NaN, lastSimDt = 0;
   const from = new Float64Array(2);
   const sh = { top: 0, speed: 0, still: true, X, Z, M, TH, dx: -1, dy: 0, reach: -1, low: 1e6, R: 0 } as unknown as Sheet;
   sh.page = (x, w, h) => { ox = x; W = w; H = h; };
@@ -37,46 +39,40 @@ export function createSheet({ state, rollR, model, gravity = () => 0, lift = () 
   const progress = (d: number, d0: number, S: number) => Math.min(1, Math.max(0, (d - d0) / Math.max(S - d0, 1)));
   const lerp = (a: number, b: number, f: number) => a + (b - a) * f;
 
-  const place = (md: number, d: number, a: number, d0: number, m: number) => {
-    const S = span(a);
-    if (md === 0) {
-      const R = d > 0 ? rollR(d) : 0, s = d - m;
-      if (s <= 0 || R <= 0) { q[0] = m; q[1] = 0; q[2] = 0; }
-      else if (s <= Math.PI * R) { q[0] = d - R * Math.sin(s / R); q[1] = R * (1 - Math.cos(s / R)); q[2] = s / R; }
-      else { q[0] = d + s - Math.PI * R; q[1] = 2 * R; q[2] = Math.PI; }
-      return;
-    }
-    const p = progress(d, d0, S), al = md === 1 ? Math.PI * p : Math.PI * p * p, ph = md === 1 ? 0 : 2 * Math.PI * p * (1 - p), s = S - m;
-    if (ph < 1e-6) { q[0] = S - s * Math.cos(al); q[1] = s * Math.sin(al); q[2] = al; return; }
-    const r = S / ph, ps = al + (ph * s) / S;
-    q[0] = S - r * (Math.sin(ps) - Math.sin(al)); q[1] = r * (Math.cos(al) - Math.cos(ps)); q[2] = ps;
+  const placeRoll = (d: number, m: number) => {
+    const R = d > 0 ? rollR(d) : 0, s = d - m;
+    if (s <= 0 || R <= 0) { q[0] = m; q[1] = 0; q[2] = 0; }
+    else if (s <= Math.PI * R) { q[0] = d - R * Math.sin(s / R); q[1] = R * (1 - Math.cos(s / R)); q[2] = s / R; }
+    else { q[0] = d + s - Math.PI * R; q[1] = 2 * R; q[2] = Math.PI; }
   };
 
-  const materials = (md: number, d: number) => {
-    if (md !== 0) { for (let j = 0; j < N; j++) M[j] = (j / (N - 1)) * S; return; }
+  const rollMaterials = (d: number) => {
     const R = d > 0 ? rollR(d) : 0, lo = Math.min(Math.max(0, d - Math.PI * R), S), hi = Math.min(Math.max(d, 0), S);
     M[0] = 0; M[N - 1] = S;
     for (let j = 1; j < N - 1; j++) M[j] = lo + ((j - 1) / (N - 3)) * (hi - lo);
   };
 
-  const sim = (t: number, d: number, a: number, d0: number) => {
+  const stepSim = (t: number, d: number, d0: number) => {
     const n = N - 1;
     if (!ch || t < simT - 1e-9 || d0 !== simD0) {
-      ch = paperChain(n, S, 0); simT = t; simD0 = d0;
-      for (let i = 0; i <= n; i++) { place(0, d0, a, d0, S - i * ch.l); ch.x[2 * i] = S - q[0]; ch.x[2 * i + 1] = q[1]; }
-      ch.p.set(ch.x); from[0] = ch.x[2 * n]; from[1] = ch.x[2 * n + 1]; ch.hand = new Float64Array(from);
+      ch = paperChain(n, S, 0); simT = t; simD0 = d0; lastSimDt = 0;
+      for (let i = 0; i <= n; i++) { placeRoll(d0, S - i * ch.l); ch.x[2 * i] = S - q[0]; ch.x[2 * i + 1] = q[1]; }
+      ch.p.set(ch.x); was.set(ch.x); from[0] = ch.x[2 * n]; from[1] = ch.x[2 * n + 1]; ch.hand = new Float64Array(from);
     }
     const dt = Math.min(t - simT, 0.1), p = progress(d, d0, S), hand = ch.hand!;
     hand[0] = (from[0] - S) / 2 + ((from[0] + S) / 2) * Math.cos(Math.PI * p);
     hand[1] = from[1] * (1 - p) + lift() * S * Math.sin(Math.PI * p);
-    was.set(ch.x);
-    if (dt > 0) stepChain(ch, dt, { g: gravity(), drag: PAPER.drag, bend: PAPER.bend, lift: 0, h: PAPER.h });
-    simT = t;
+    if (dt > 1e-7) {
+      was.set(ch.x);
+      stepChain(ch, dt, { g: gravity(), drag: PAPER.drag, bend: PAPER.bend, lift: 0, h: PAPER.h });
+      simT = t; lastSimDt = dt;
+    }
+    const vDt = lastSimDt;
     for (let j = 0; j < N; j++) {
       const i = n - j;
       X[j] = S - ch.x[2 * i]; Z[j] = ch.x[2 * i + 1]; M[j] = (j / n) * S;
-      BX[j] = X[j] - (dt > 0 ? ((ch.x[2 * i] - was[2 * i]) / dt) * EPS : 0);
-      BZ[j] = Z[j] + (dt > 0 ? ((ch.x[2 * i + 1] - was[2 * i + 1]) / dt) * EPS : 0);
+      BX[j] = X[j] - (vDt > 0 ? ((ch.x[2 * i] - was[2 * i]) / vDt) * EPS : 0);
+      BZ[j] = Z[j] + (vDt > 0 ? ((ch.x[2 * i + 1] - was[2 * i + 1]) / vDt) * EPS : 0);
     }
     for (let j = 0; j < N; j++) {
       const a0 = Math.max(j - 1, 0), a1 = Math.min(j + 1, N - 1);
@@ -88,25 +84,32 @@ export function createSheet({ state, rollR, model, gravity = () => 0, lift = () 
 
   sh.prepare = (t) => {
     state(t, A); state(t + EPS, B);
-    const md = model(), d = A[0], a = A[1], d0 = A[2];
+    const d = A[0], a = A[1], d0 = A[2];
     S = span(a); sh.dx = -Math.cos(a); sh.dy = -Math.sin(a); bdx = -Math.cos(B[1]); bdy = -Math.sin(B[1]);
     sh.R = d > 0 ? rollR(d) : 0;
     if (d <= 0) {
       for (let j = 0; j < N; j++) { M[j] = X[j] = BX[j] = (j / (N - 1)) * S; Z[j] = BZ[j] = TH[j] = 0; }
       ch = null;
-    } else if (md === 3) sim(t, d, a, d0);
+    } else if (useSim()) stepSim(t, d, d0);
     else {
-      materials(md, d);
+      ch = null;
+      rollMaterials(d);
       for (let j = 0; j < N; j++) {
-        place(md, B[0], B[1], B[2], M[j]); BX[j] = q[0]; BZ[j] = q[1];
-        place(md, d, a, d0, M[j]); X[j] = q[0]; Z[j] = q[1]; TH[j] = q[2];
+        placeRoll(B[0], M[j]); BX[j] = q[0]; BZ[j] = q[1];
+        placeRoll(d, M[j]); X[j] = q[0]; Z[j] = q[1]; TH[j] = q[2];
       }
     }
     let top = 0, sp = 0, reach = -1, low = 1e6;
     for (let j = 0; j < N; j++) {
       const v = Math.hypot(BX[j] - X[j], BZ[j] - Z[j]) / EPS;
       top = Math.max(top, Z[j]); sp = Math.max(sp, v);
-      if (Z[j] > 0.01 || Math.abs(X[j] - M[j]) > 0.01) { reach = Math.max(reach, X[j]); low = Math.min(low, X[j]); }
+      if (Z[j] > 0.15 || Math.abs(X[j] - M[j]) > 0.6) { reach = Math.max(reach, X[j]); low = Math.min(low, X[j]); }
+    }
+    for (let j = 0; j < N - 1; j++) {
+      const x0 = X[j], x1 = X[j + 1], z0 = Z[j], z1 = Z[j + 1];
+      segFlat[j] = z0 < 0.05 && z1 < 0.05 && Math.abs(x0 - M[j]) < 0.05 && Math.abs(x1 - M[j + 1]) < 0.05 ? 1 : 0;
+      segMinX[j] = x0 < x1 ? x0 : x1; segMaxX[j] = x0 > x1 ? x0 : x1;
+      segMinZ[j] = z0 < z1 ? z0 : z1; segMaxZ[j] = z0 > z1 ? z0 : z1;
     }
     sh.top = top + 1; sh.reach = reach; sh.low = low;
     sh.speed = sp + (Math.abs(B[1] - a) / EPS) * (W + H);
@@ -135,15 +138,15 @@ export function createSheet({ state, rollR, model, gravity = () => 0, lift = () 
         const m0 = Math.max((yN * s) / c, (-yN * c) / s), m1 = Math.min((W + yN * s) / c, (H - yN * c) / s);
         if (m0 <= m1) {
           for (let j = 0; j < N - 1; j++) {
+            if (segFlat[j] || Xp < segMinX[j] - pad || Xp > segMaxX[j] + pad || wz < segMinZ[j] - pad || wz > segMaxZ[j] + pad) continue;
             const ma = M[j], mb = M[j + 1];
             if (mb < m0 || ma > m1) continue;
-            if (Z[j] < 0.05 && Z[j + 1] < 0.05 && Math.abs(X[j] - ma) < 0.05 && Math.abs(X[j + 1] - mb) < 0.05) continue;
             const dm = mb - ma;
             const f0 = ma < m0 && dm > 1e-9 ? (m0 - ma) / dm : 0;
             const f1 = mb > m1 && dm > 1e-9 ? (m1 - ma) / dm : 1;
             const x0 = lerp(X[j], X[j + 1], f0), z0 = lerp(Z[j], Z[j + 1], f0), mc0 = lerp(ma, mb, f0);
             const x1 = lerp(X[j], X[j + 1], f1), z1 = lerp(Z[j], Z[j + 1], f1), mc1 = lerp(ma, mb, f1);
-            if (Xp < Math.min(x0, x1) - pad || Xp > Math.max(x0, x1) + pad || wz < Math.min(z0, z1) - pad || wz > Math.max(z0, z1) + pad) continue;
+            if ((f0 > 0 || f1 < 1) && (Xp < Math.min(x0, x1) - pad || Xp > Math.max(x0, x1) + pad || wz < Math.min(z0, z1) - pad || wz > Math.max(z0, z1) + pad)) continue;
             const sx = x1 - x0, sz = z1 - z0, l2 = sx * sx + sz * sz;
             if (l2 < 1e-9) continue;
             const len = Math.sqrt(l2), rawF = ((Xp - x0) * sx + (wz - z0) * sz) / l2;
@@ -152,17 +155,22 @@ export function createSheet({ state, rollR, model, gravity = () => 0, lift = () 
             const tOver = rawF < 0 ? -rawF * len : rawF > 1 ? (rawF - 1) * len : 0;
             if (tOver > reach + 3) continue;
             const fnu = -sz / len, fnz = sx / len, sFront = du * fnu + dz * fnz, skin = cz > 0.25 ? SKIN : 0;
+            const backCap = Math.max(40, sh.R);
             let gap = Infinity, nu = fnu, nz = fnz;
             if (fnz >= -0.15) {
               if (sFront >= 0) gap = Math.hypot(du, dz) - skin;
-              else if (tOver <= 4 && sFront >= -reach - 12) gap = sFront - skin;
+              else if (tOver <= 8 && sFront >= -reach - backCap) gap = sFront - skin;
             } else {
-              // Overhanging/inverted flap: points on or inside the pocket (sFront >= -2) contact the ink face (fnu, fnz);
-              // points above the inverted flap (sBack > 2) rest on its upper back face (-fnu, -fnz, pointing +Z).
+              // Overhanging/inverted flap: points above the inverted flap (sBack > 2) only ever meet its upper back face (+Z),
+              // never falling through into downward ink-face penetration; points on or inside the pocket meet the ink face.
               const sBack = -sFront;
-              if (sBack > 2 && tOver <= 4 && sBack <= reach) { gap = Math.hypot(du, dz); nu = -fnu; nz = -fnz; }
-              else if (cz > 2 && tOver <= 4 && sFront >= -reach - 10 && sFront <= reach) { gap = (sFront >= 0 ? Math.hypot(du, dz) : sFront) - skin; }
-              else if (ma <= m0 + 1e-3 && f === 0 && du >= -reach - 4 && Math.abs(dz) < 10) { gap = du - skin; nu = 1; nz = 0; }
+              if (sBack > 2) {
+                if (tOver <= 8 && sBack <= reach + 2) { gap = Math.hypot(du, dz); nu = -fnu; nz = -fnz; }
+              } else if (cz > 2 && tOver <= 8 && sFront >= -reach - backCap && sFront <= reach) {
+                gap = (sFront >= 0 ? Math.hypot(du, dz) : sFront) - skin;
+              } else if (ma <= m0 + 1e-3 && f === 0 && du >= -reach - 8 && Math.abs(dz) < 14) {
+                gap = du - skin; nu = 1; nz = 0;
+              }
             }
             if (gap < bestGap) {
               bestGap = gap; bnx = nu * dx; bny = nu * dy; bnz = nz;

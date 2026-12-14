@@ -3,7 +3,6 @@ import { TALLY_PARAMS } from './tally.ts';
 
 export const MAX = 32; // cards and decks the uniforms hold (room for overflow projects)
 export const REF_W = 1440, REF_H = 900, PHONE = 700;
-export const EYE_F = 1800; // shared 3D perspective camera focal height (CSS px)
 export const LIGHT_DIR = [-0.3, -0.75, 1] as const; // single world key-light direction (x right, y down, z up)
 export const STEP = 1 / 60;
 export const PAPER = [0xf3, 0xf1, 0xea];
@@ -46,7 +45,6 @@ export const GROUPS = {
     ['bounce', 0.25, 0, 0.9, 0.05, 'Bounce'],
     ['turnS', 1.3, 0.3, 2.5, 0.05, 'Page turn length'],
     ['landH', 12, 1, 40, 1, 'Landing height (px)'],
-    ['pageModel', 3, 0, 3, 1, 'Page model'],
     ['pageLift', 0.2, 0, 1, 0.01, 'Hand lift'],
     ['leftover', 0, 0, 1, 1, 'Leftover cards'],
   ],
@@ -95,14 +93,18 @@ export const GROUPS = {
     ['emitIn', 0.8, 0.1, 4, 0.1, 'Open card ink in'],
     ['emitOut', 4, 0.5, 12, 0.25, 'Open card ink out'],
   ],
+  Light: [
+    ['dayCycle', 1, 0, 3, 1, 'Mode'],
+    ['dayLength', 64, 16, 240, 4, 'Cycle length (s)'],
+  ],
 } as const;
 // Every tunable's current value.
 type Param = (typeof GROUPS)[keyof typeof GROUPS][number];
 // A panel row as the panel reads it: key, default, min, max, step, label.
 // Tunables picked from a few choices (a segmented control in the admin panel).
 export const OPTS: Record<string, readonly (readonly [string, number])[]> = {
-  pageModel: [['Curl', 0], ['Board', 1], ['Bend', 2], ['Paper', 3]],
   leftover: [['Eaten', 0], ['Nearest edge', 1]],
+  dayCycle: [['Cycle', 1], ['Day', 2], ['Night', 3], ['Off', 0]],
 };
 export type ParamRow = readonly [string, number, number, number, number, string];
 type Tunables = { [P in Param as P[0]]: number } & Record<string, number>;

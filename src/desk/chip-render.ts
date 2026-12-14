@@ -1,6 +1,7 @@
 // Direct 3D potato-chip mesh & shadow renderer inside the shared depth24plus desk pass (zero offscreen tile arrays or duplicate readbacks).
 import { CN, NCH, DIST, CHIP, type Body, type Chips } from './chips.ts';
-import { EYE_F, lerp } from './tunables.ts';
+import { lerp } from './tunables.ts';
+import { EYE_F, NEAR } from './camera.ts';
 
 type LookKey = 'chipGold' | 'chipShadow' | 'chipSize';
 const LOOK = {
@@ -52,7 +53,7 @@ fn vnoise(p: vec2f) -> f32 { return textureSampleLevel(noiseTex, wrap, p / ${NP}
 
 fn project(p: vec3f) -> vec4f {
   let F = u.l3.x;
-  let w = max(F - p.z, 40.0);
+  let w = max(F - p.z, ${NEAR}.0);
   let cx = ((p.x * F - u.l4.y * p.z) / u.a.x) * 2.0 - w;
   let cy = w - ((p.y * F - u.l4.z * p.z) / u.a.y) * 2.0;
   return vec4f(cx, cy, 0.92 * F - 0.96 * p.z, w);
@@ -75,7 +76,7 @@ fn surf(p: vec2f) -> vec3f {
 }
 fn rimSd(p: vec2f) -> f32 {
   let b = &u.b[bi];
-  let th = atan2(p.y, p.x); let h0 = b.h0; let h1 = b.h1;
+  let th = select(0.0, atan2(p.y, p.x), dot(p, p) > 1e-12); let h0 = b.h0; let h1 = b.h1;
   let r = b.s0.x * (1.0 + h0.x * cos(2.0 * th + h0.y) + h0.z * cos(3.0 * th + h0.w) + h1.x * cos(4.0 * th + h1.y) + h1.z * cos(5.0 * th + h1.w));
   return r - length(p);
 }
@@ -143,7 +144,9 @@ struct VO { @builtin(position) pos: vec4f, @location(0) l: vec2f, @location(1) z
   return VO(project(vec3f(w.xy + LS * min(h, u.a.w), zFloor)), l, h, ii);
 }
 
-@fragment fn fsShadow(v: VO) -> @location(0) vec4f {
+struct ChipFOut { @location(0) col: vec4f, @location(1) mat: vec4f };
+
+@fragment fn fsShadow(v: VO) -> ChipFOut {
   bi = v.i;
   let s = chipSd(v.l).all;
   let h = max(v.z, 0.0);
@@ -155,10 +158,11 @@ struct VO { @builtin(position) pos: vec4f, @location(0) l: vec2f, @location(1) z
   let fade = 1.0 - smoothstep(0.5, 1.0, h / u.a.w);
   let sh = clamp(u.l1.x * (0.55 * u.l3.z * contact + 0.6 * soft + 0.2 * room * room) * fade, 0.0, 0.85);
   if (sh < 0.003) { discard; }
-  return vec4f(0.0, 0.0, 0.0, 1.0 - pow(1.0 - sh, 1.0 / 2.2));
+  let tr = 1.0 - sh;
+  return ChipFOut(vec4f(0.0, 0.0, 0.0, 1.0 - tr * tr * sqrt(max(tr, 0.0))), vec4f(0.5, 0.5, 0.0, 0.0));
 }
 
-@fragment fn fsChip(v: VO) -> @location(0) vec4f {
+@fragment fn fsChip(v: VO) -> ChipFOut {
   let isFringe = v.i >= ${NCH}u;
   bi = v.i % ${NCH}u;
   let b = &u.b[bi];
@@ -191,8 +195,20 @@ struct VO { @builtin(position) pos: vec4f, @location(0) l: vec2f, @location(1) z
   let cq = l / 4.0; let ci = floor(cq); let sp = hash2(ci + b.z.w); let dd = length((cq - ci - (0.2 + 0.6 * sp)) * 4.0);
   let salt = select(0.0, 1.0 - smoothstep(0.2, 0.75, dd), hash(ci * 1.7 + 4.2 + b.z.w) < 0.12 * u.l0.z);
   col = mix(col, vec3f(0.95, 0.92, 0.84) * (0.8 + 0.4 * lam), salt * 0.35);
-  let srgb = pow(clamp(col, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2));
-  return vec4f(srgb, select(1.0, cover, isFringe));
+  let chipLin = clamp(col, vec3f(0.0), vec3f(1.0));
+  let chipGloss = clamp(0.24 + 0.44 * wet + 0.48 * salt, 0.03, 0.92);
+  let blister = vec2f(vnoise(q * 0.7 + vec2f(0.35, 0.0)) - vnoise(q * 0.7 - vec2f(0.35, 0.0)),
+                      vnoise(q * 0.7 + vec2f(0.0, 0.35)) - vnoise(q * 0.7 - vec2f(0.0, 0.35))) * 0.32;
+  let facet = (sp - vec2f(0.5)) * (0.85 * salt);
+  let nCoat = normalize(vec3f(n.xy + blister + facet, max(n.z, 0.15)));
+  let nc = clamp(nCoat.xy, vec2f(-0.81), vec2f(0.81));
+  let nEnc = sign(nc) * sqrt(abs(nc)) * (0.5 / 0.9) + vec2f(0.5);
+  // MAT_GEL (6u): codes 194..239 (span 45), gloss in [0.03, 0.94]; hardware -srgb ROP encodes chipLin in 0 ALU cycles!
+  let gCode = (194.0 + round(clamp((chipGloss - 0.03) / 0.91, 0.0, 1.0) * 45.0)) * (1.0 / 255.0);
+  return ChipFOut(
+    vec4f(chipLin, select(gCode, cover, isFringe)),
+    vec4f(clamp(nEnc, vec2f(0.0), vec2f(1.0)), 0.0, 0.0)
+  );
 }`;
 
 function valueNoise() {
@@ -222,7 +238,14 @@ export async function createChipRenderer(device: GPUDevice, format: GPUTextureFo
   const layout = device.createPipelineLayout({ bindGroupLayouts: [bgl] });
   const mk = (vs: string, fs: string, blend: GPUBlendState | undefined, depthWriteEnabled: boolean) => device.createRenderPipelineAsync({
     layout, vertex: { module: cm, entryPoint: vs },
-    fragment: { module: cm, entryPoint: fs, targets: [{ format, blend }] },
+    fragment: {
+      module: cm,
+      entryPoint: fs,
+      targets: [
+        { format, blend, writeMask: blend ? 0x7 : 0xf },
+        { format: 'rg8unorm', writeMask: blend ? 0x0 : 0xf },
+      ],
+    },
     depthStencil: { format: 'depth24plus', depthWriteEnabled, depthCompare: 'less' },
   });
   const [opaquePipe, fringePipe, shadowPipe] = await Promise.all([

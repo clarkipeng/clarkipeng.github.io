@@ -15,10 +15,10 @@ export const HELP: Record<string, string> = {
   respawn: 'The chance per step that an agent jumps somewhere random, which keeps empty areas from staying bare.',
   hoverE: 'How strongly a hovered card excites the slime around it (agents speed up and gather there).',
   cursorE: 'How strongly the cursor excites the slime under it.',
-  // Card outlines
-  edge: 'How much food the cards put out, so how strongly veins hug them.',
-  ridge: 'How far outside the card edge the food band sits.',
-  ridgeW: 'How wide each food band is.',
+  // Card food nodes
+  edge: 'How much food the 3 discrete point nodes under each card put out (depletes as veins feed and slowly recharges).',
+  ridge: 'How far out from a card\'s center toward its edge those food nodes sit.',
+  ridgeW: 'How wide each food node\'s scent patch is.',
   // Cards
   cardThick: 'Resting Polaroid cardstock edge thickness (grows naturally as a card lifts or tilts in 3D).',
   shadow: 'How dark card shadows are.',
@@ -48,8 +48,7 @@ export const HELP: Record<string, string> = {
   chipSize: 'Chip size.',
   chipCurl: 'How much the chip curves overall.',
   chipEat: 'How fast the slime eats chips.',
-  pageModel: 'How the page turns, drawn and carrying what lies on it. Curl: the corner rolls up and over. Board: a stiff page swung over about the spine. Bend: a page lifted by its corner, bending in one arc as it swings over. Paper: a simulated sheet, a hand carrying its corner up over the spine. Watch it in Colliders.',
-  pageLift: 'Paper only: how high the hand carries the corner, of the way to the spine. Low folds the page over flat, like folding a sheet on a desk; high lifts it up over the spine like a book page.',
+  pageLift: 'How high the hand carries the corner, of the way to the spine. Low folds the page over flat, like folding a sheet on a desk; high lifts it up over the spine like a book page.',
   leftover: 'What happens to a card the turn left lying on the page you turned to. Eaten: the slime swarms it and eats it from the edge in, carrying its ink off. Nearest edge: it slides off the closest edge of the screen.',
   landH: 'How high a card, the note or a chip must rise before coming down again counts as a landing that pushes the slime.',
   chipBand: 'How close to the desk a chip must be to be eaten, and to count as touching it. Lower parts are eaten faster.',
@@ -79,4 +78,7 @@ export const HELP: Record<string, string> = {
   'tok.inkDeep': 'Link text.',
   'tok.inkLine': 'Drawn lines: link underlines and the card box frame.',
   'card.ink': 'The color this card puts into the slime while it is open.',
+  // Light
+  dayCycle: '3D studio lighting: full sun-to-night-lamp cycle, fixed afternoon sun, fixed night desk lamp, or off.',
+  dayLength: 'How many seconds one full sunrise → sunset → dark room → desk lamp → dawn cycle takes.',
 };

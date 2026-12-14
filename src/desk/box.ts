@@ -1,10 +1,12 @@
 import { currentDesk } from './state.ts';
-import { MOTION, EASES, EYE_F, ANGLE, lerp, clamp, smooth } from './tunables.ts';
+import { MOTION, EASES, ANGLE, lerp, clamp, smooth } from './tunables.ts';
 import type { Card, Ease } from './layout.ts';
-import type { Edges } from './shove.ts';
+import { obb, reach, placeable, keepOut, type Edges } from './bounds.ts';
 import { createSheet, type Sheet } from './sheet.ts';
 import { type World, type Body, createWorld, boxShape, hollowBoxShape } from './physics.ts';
 import { TALLY, tallySurface, type Mark, paintTally } from './tally.ts';
+import { REST, setMotion, unstow } from './motion.ts';
+import { project } from './camera.ts';
 
 export interface Phys { world: World; sheet: Sheet; rem: number }
 
@@ -18,19 +20,30 @@ const lidOf = (d: Card) => (d.more ? sources.find((s) => s.lid && s.region === d
 const eyeOf = () => [0.46 * desk.view.w, desk.view.phone ? scrollY + 0.55 * desk.view.h : 0.80 * desk.view.h] as const;
 const boxDims = (d: Card) => { const t = BOX_T * (d.k || 1); return { t, W: d.w - t, H: d.h - t, D: t / 0.4 }; };
 
+// Shared 2-panel articulated 3D lid geometry (cap panel P0->P1 + tuck flap P1->P2) used by WebGPU rendering, 3D raycasting, and physics.
+function boxLidPose(d: Card, sc = 1) {
+  const lid = lidOf(d);
+  if (!lid) return null;
+  const { W, H, D, t } = boxDims(d), hw = (W / 2) * sc, hh = (H / 2) * sc, hd = (D / 2) * sc;
+  const lt = EASES.cubic(d.lidT || 0), alpha = (1 - lt) * 0.5 * Math.PI;
+  const s1 = -Math.sin(alpha), c1 = Math.cos(alpha), capH = hd + 0.35 * sc * lt, z0 = -hd + 0.6 * (1 - lt);
+  const x1 = -hw + capH * 2 * s1, z1 = z0 + capH * 2 * c1;
+  const flapW = Math.max(8 * sc, (lid.w - t) * sc), a2 = lerp(0.5 * Math.PI, -0.5 * Math.PI, lt);
+  const s2 = -Math.sin(a2), c2 = Math.cos(a2);
+  const x2 = x1 + flapW * s2, z2 = z1 + flapW * c2;
+  return { lid, hw, hh, hd, lt, x0: -hw, z0, x1, z1, x2, z2, capH, flapW, s1, c1, s2, c2, minX: Math.min(-hw, x1, x2) };
+}
+
 function placeDecks() {
   for (const s of sources) if (s.more && !desk.view.phone) {
     const t = BOX_T * (s.k || 1), sy = 0.36 * desk.view.h;
-    Object.assign(s, { spot: (s.region + 1) * desk.view.w - DECK_SHOW * s.w + s.w / 2 - 0.38 * t, spotY: sy, y: sy, rot: -2, home: -2 });
-    s.pile ??= []; s.lidT ??= 0; s.peekT = 0; s.wait = 0; s.dropping = s.dealOnTouch = false; s.dirty = true;
-    s.bx = { at: 0, from: 0, to: 0, t: 1, dur: 1, ease: easeOutQuart };
-    s.tossed = false; s.fade = 0; s.eat = 0; s.exit = null;
-    s.x = s.spot;
+    Object.assign(s, { spot: (s.region + 1) * desk.view.w - DECK_SHOW * s.w + s.w / 2 - 0.38 * t, spotY: sy, home: -2, dirty: true });
+    s.pile ??= [];
+    resetBox(s);
   }
   for (const s of sources) {
-    if (s.flaps) { for (const f of s.flaps) desk.phys?.world.remove(f); s.flaps = null; }
-    if (s.body) { desk.phys?.world.remove(s.body); s.body = null; }
-    s.noteSplit = false; s.tossed = false; s.fade = 0; s.eat = 0; s.exit = null;
+    releaseBody(s);
+    s.tossed = false; s.fade = 0; s.eat = 0; s.exit = null;
     if (s.kind === 'deck') { s.el.hidden = !desk.dealing; s.gone = s.lid || !desk.dealing || s.region !== desk.page; }
   }
 }
@@ -41,9 +54,10 @@ function slideBox(d: Card, to: number, dur: number, ease: Ease) {
   Object.assign(d.bx, { from: d.bx.at, to, t: 0, dur, ease });
   if (d.body) desk.phys?.world.wake(d.body);
 }
+// A box back at its spot, closed and idle; the one reset every path uses.
 function resetBox(d: Card) {
-  Object.assign(d, { lidT: 0, peekT: 0, wait: 0, dropping: false, dealOnTouch: false, outFor: 0, gatherAsk: false, drawAsk: null });
-  Object.assign(d.bx, { at: 0, from: 0, to: 0, t: 1 });
+  Object.assign(d, { x: d.spot, y: d.spotY ?? d.y, rot: d.home, lidT: 0, peekT: 0, wait: 0, dropping: false, dealOnTouch: false, outFor: 0, gatherAsk: false, drawAsk: null, welcome: false, near: false });
+  d.bx = { at: 0, from: 0, to: 0, t: 1, dur: 1, ease: easeOutQuart };
 }
 function arriveDeck(region: number, delay = 0, deal = false, hold = false) {
   const d = pageDeck(region);
@@ -53,7 +67,7 @@ function arriveDeck(region: number, delay = 0, deal = false, hold = false) {
     for (const s of sources) if (s.region === region && s.featured) s.rel = -1;
     desk.atHome(region, () => desk.holdPage(desk.sims[region]));
   }
-  if (d.body) { desk.phys?.world.remove(d.body); d.body = null; }
+  releaseBody(d);
   resetBox(d);
   const off = d.w + 40 * desk.view.k;
   Object.assign(d.bx, { at: off, from: off, to: 0, t: 0, dur: MOTION.settle, ease: easeOutQuart });
@@ -67,7 +81,7 @@ function arriveDeck(region: number, delay = 0, deal = false, hold = false) {
 function nearDeck(region: number, cx: number, cy: number, ex: number, ey: number) {
   const deck = desk.dealing && !desk.view.phone ? pageDeck(region) : null;
   if (!deck || deck.gone || turn.on) return null;
-  const q = desk.obb(deck, deck.spot), qx = desk.reach(q, [1, 0]), qy = desk.reach(q, [0, 1]);
+  const q = obb(deck, deck.spot), qx = reach(q, [1, 0]), qy = reach(q, [0, 1]);
   const gap = Math.min((region + 1) * desk.view.w - cx - ex, Math.hypot(Math.max(0, Math.abs(cx - deck.spot) - ex - qx), Math.max(0, Math.abs(cy - deck.y) - ey - qy)));
   deck.near = gap < (T.boxNear + (deck.near ? 60 : 0)) * desk.view.k;
   if (deck.near && deck.body) desk.phys?.world.wake(deck.body);
@@ -95,7 +109,7 @@ function throwWorld() {
       out[2] = shStart;
     },
     rollR,
-    model: () => (turn.on && (turn.mode === 'auto' || turn.mode === 'finish') ? T.pageModel : 0),
+    sim: () => turn.on && (turn.mode === 'auto' || turn.mode === 'finish'),
     gravity: () => world.g,
     lift: () => T.pageLift,
   });
@@ -145,7 +159,7 @@ function drivePose(b: Body, g: number, h: number, tx: number, ty: number, tz: nu
 const CARD_PAIR_MU = 0.12;
 const pileZ3 = (d: Card, idx: number, n = Math.max(1, d.pile.length + 1)) => {
   const k = desk.view.k, bD = boxDims(d).D;
-  return 3.5 * k + idx * Math.min(2.2 * k, Math.max(0.5, (bD - 10 * k) / Math.max(1, n)));
+  return 3.5 * k + idx * Math.min(2.8 * k, Math.max(0.5, (bD - 10 * k) / Math.max(1, n)));
 };
 const hermite = (p0: number, p1: number, m0: number, m1: number, w: number) =>
   (2 * w * w * w - 3 * w * w + 1) * p0 + (w * w * w - 2 * w * w + w) * m0 + (-2 * w * w * w + 3 * w * w) * p1 + (w * w * w - w * w) * m1;
@@ -158,10 +172,11 @@ function stepDeskPlane(s: Card, b: Body, world: World, h: number, k: number) {
   if (turn.on || s.region !== desk.page || b.x[2] >= cardHD() + 24 * k) return;
   const pageX0 = desk.page * desk.view.w, m = 12 * k, wx = b.x[0], wy = b.x[1];
   let pvx = 0, pvy = 0;
-  const r = desk.obb(s, wx, wy, (Math.atan2(-b.R[1], b.R[4]) * 180) / Math.PI), ex = desk.reach(r, [1, 0]), ey = desk.reach(r, [0, 1]);
+  const rotDeg = (Math.atan2(-b.R[1], b.R[4]) * 180) / Math.PI;
+  const r = obb(s, wx, wy, rotDeg), ex = reach(r, [1, 0]), ey = reach(r, [0, 1]);
   // Continuous soft spring-damper keeping resting cards on-screen and off navigation/corner keep-out zones.
-  if (!s.hoverOn && !s.dragging && !s.falling && frameBoxes) {
-    const [tx, ty] = desk.placeable(s, wx, wy, pageX0, frameBoxes);
+  if (!s.hoverOn && s.motion.k === 'rest' && frameBoxes) {
+    const [tx, ty] = placeable(s, wx, wy, pageX0, frameBoxes, rotDeg);
     const dx = tx - wx, dy = ty - wy, dl = Math.hypot(dx, dy);
     if (dl > 1.5 * k) {
       b.friction = 0.08;
@@ -180,14 +195,67 @@ function stepDeskPlane(s: Card, b: Body, world: World, h: number, k: number) {
   b.v[1] += (pvy * cap - b.v[1]) * gain;
 }
 
+function commitAtD(region: number, a: number) {
+  const k = desk.view.k, w = desk.view.w, h = desk.view.h, c = Math.cos(a), sn = Math.sin(a), S = w * c + h * sn;
+  let minXp = Infinity;
+  for (const s of sources) {
+    if (s.region !== region || s.lid || s.deck || s.fly || s.gone || !onDesk(s)) continue;
+    const { W, H, D } = dims(s), lp = s.more ? boxLidPose(s) : null, lidExtra = lp ? Math.max(0, -lp.minX - W * 0.5) : 0;
+    const ra = (s.rot * Math.PI) / 180, rc = Math.cos(ra), rsn = Math.sin(ra);
+    const cx = s.x - rc * (lidExtra * 0.5), cy = s.y - rsn * (lidExtra * 0.5);
+    const ex = Math.abs(rc * c + rsn * sn) * (W * 0.5 + lidExtra * 0.5) + Math.abs(-rsn * c + rc * sn) * (H * 0.5) + D * 0.5;
+    const xp = -((cx - (region + 1) * w) * c + (cy - h) * sn) - ex;
+    if (xp < minXp) minXp = xp;
+  }
+  const floorD = desk.restD(false) + 28 * k;
+  return Math.max(floorD, Math.min(0.18 * S, minXp - rollR(Math.max(floorD, minXp)) - 18 * k));
+}
+
 function stepForces(h: number) {
   const P = desk.phys;
   if (!P) return;
-  const { world } = P, k = desk.view.k, zBase = cardHD();
+  const { world, sheet } = P, k = desk.view.k, zBase = cardHD();
+  let peelFront = -1, sweepSpeed = 0, turnC = 0, turnSn = 0, spanA = 1;
+  if (turn.on && turn.committed) {
+    for (let j = 0; j < sheet.X.length; j++) if (sheet.Z[j] > 0.8) peelFront = Math.max(peelFront, sheet.X[j]);
+    turnC = Math.cos(turn.a); turnSn = Math.sin(turn.a);
+    spanA = desk.view.w * turnC + desk.view.h * turnSn;
+    const cmdSpeed = (shD1 - shD0) / Math.max(shT1 - shT0, 1e-4);
+    sweepSpeed = Math.max(cmdSpeed, sheet.speed, (1.4 * spanA) / Math.max(T.turnS, 0.3));
+  }
   for (const s of sources) {
     const b = s.body;
     if (!b || (b.held && !s.fly) || s.deck || s.lid) continue;
+    b.flatSurface = turn.on && !s.tossed && s.region === turn.to;
     if (s.tossed) {
+      if (turn.on && turn.committed && s.region === turn.from && peelFront >= 0) {
+        const { W, H, D } = dims(s), lp = s.more ? boxLidPose(s) : null, lidExtra = lp ? Math.max(0, -lp.minX - W * 0.5) : 0;
+        const R = b.R;
+        const ex = Math.abs(R[0] * turnC + R[3] * turnSn) * (W * 0.5 + lidExtra * 0.5) + Math.abs(R[1] * turnC + R[4] * turnSn) * (H * 0.5) + Math.abs(R[2] * turnC + R[5] * turnSn) * (D * 0.5);
+        const cx = b.x[0] - R[0] * (lidExtra * 0.5), cy = b.x[1] - R[3] * (lidExtra * 0.5);
+        const X = -((cx - (turn.from + 1) * desk.view.w) * turnC + (cy - desk.view.h) * turnSn);
+        if (X - ex <= peelFront + 64 * k) {
+          const om = (Math.PI * sweepSpeed) / Math.max(spanA, 1);
+          if (s.more) {
+            const wantVx = sweepSpeed * 0.78, wantVy = -sweepSpeed * turnSn * 1.15;
+            if (b.v[0] < wantVx) b.v[0] = wantVx;
+            if (b.v[1] > wantVy) b.v[1] = wantVy;
+            if (b.v[2] < sweepSpeed * 0.18) b.v[2] = sweepSpeed * 0.18;
+            if (b.w[1] < om * 0.65) b.w[1] = om * 0.65;
+          } else {
+            const vAlong = -(b.v[0] * turnC + b.v[1] * turnSn), want = sweepSpeed * 1.34;
+            if (vAlong < want) {
+              const dv = want - vAlong;
+              b.v[0] -= dv * turnC;
+              b.v[1] -= dv * turnSn;
+            }
+            if (b.v[2] < sweepSpeed * 0.10) b.v[2] = sweepSpeed * 0.10;
+            if (!s.pageLaunched) { b.w[0] += om * turnSn * 0.45; b.w[1] -= om * turnC * 0.45; }
+          }
+          s.pageLaunched = true;
+          world.wake(b);
+        }
+      }
       if (s.exit && !eats(s)) {
         world.wake(b); b.friction = 0;
         b.v[0] += s.exit[0] * 7200 * k * h;
@@ -213,46 +281,91 @@ function stepForces(h: number) {
     if (s.fly?.out && !s.fly.launched) continue;
     const basePhi = hinged(s) ? 0 : s.flipTo * Math.PI;
     if (s.fly?.launched) {
-      b.grab = null; b.held = false; b.noPair = true; world.wake(b);
+      b.grab = null; b.held = false; b.noCardPair = true; world.wake(b);
       const d = s.fly.deck, da = (d.rot * Math.PI) / 180, dc = Math.cos(da), ds = Math.sin(da);
       if (s.fly.out) {
-        const dur = Math.max(DRAW.dur, 0.1), u = clamp((flights.t - s.fly.at) / dur);
-        const w = u * u * (3 - 2 * u), dw = (6 * u * (1 - u)) / dur;
-        const idx = s.fly.slotIdx ?? 0, z0 = pileZ3(d, idx);
+        const dur = Math.max(DRAW.dur, 0.1), u = clamp((flights.t - s.fly.at) / dur), uE = 0.2;
+        b.noPair = u < 0.88;
+        const idx = s.fly.slotIdx ?? 0, { W: bW, D: bD } = boxDims(d), pw = Math.min(s.w, s.h);
+        const z0 = s.fly.z0 ?? pileZ3(d, idx), zE = clamp((26 + idx * 3.5) * k, z0 + 4 * k, bD - 6 * k);
+        const bx = d.body ? d.body.x[0] : d.x, by = d.body ? d.body.x[1] : (d.spotY ?? d.y);
         const x0 = s.fly.x0 ?? s.x, y0 = s.fly.y0 ?? s.y, r0 = s.fly.r0 ?? d.rot;
-        const outLen = Math.min(s.w, s.h) * 1.35 + 36 * k, m0x = -dc * outLen, m0y = -ds * outLen;
-        const tx = hermite(x0, s.fly.x, m0x, 0, w), ty = hermite(y0, s.fly.y, m0y, 0, w);
-        const vxT = dHermite(x0, s.fly.x, m0x, 0, w) * dw, vyT = dHermite(y0, s.fly.y, m0y, 0, w) * dw;
-        const bell = 16 * u * u * (1 - u) * (1 - u), dbell = (32 * u * (1 - u) * (1 - 2 * u)) / dur;
-        const tz = lerp(z0, zBase, w) + 22 * k * bell, vzT = (zBase - z0) * dw + 22 * k * dbell;
-        const yaw = (lerp(r0, s.fly.r, smooth(clamp((u - 0.12) / 0.76))) * Math.PI) / 180;
-        const bankX = clamp(-vyT * 0.000045, -0.04, 0.04), bankY = clamp(vxT * 0.000045, -0.04, 0.04);
-        drivePose(b, world.g, h, tx, ty, tz, yaw, 0, bankX, bankY, 920, 61, 920, 61, 820, 57, vzT, vxT, vyT);
+        const lx0 = dc * (x0 - bx) + ds * (y0 - by), ly0 = -ds * (x0 - bx) + dc * (y0 - by);
+        const lxE = -bW * 0.5 - pw * 0.5 - 10 * k, dSlide = Math.min(-8 * k, lxE - lx0);
+        const xE = bx + dc * lxE, yE = by + ds * lxE, rStage = uE / (1 - uE);
+        const m2 = clamp(Math.hypot(s.fly.x - xE, s.fly.y - yE) * 1.15, (-dSlide * 0.45) / rStage, (-dSlide * 2.2) / rStage);
+        if (u <= uE) {
+          const v = u / uE, t1 = uE * dur, w1 = v * v * (3 - 2 * v), dw1 = (6 * v * (1 - v)) / t1;
+          const lx = hermite(lx0, lxE, 0, -m2 * rStage, v), vLx = dHermite(lx0, lxE, 0, -m2 * rStage, v) / t1;
+          const ly = lerp(ly0, 0, w1), vLy = -ly0 * dw1;
+          const tx = bx + dc * lx - ds * ly, ty = by + ds * lx + dc * ly;
+          const vxT = dc * vLx - ds * vLy, vyT = ds * vLx + dc * vLy;
+          drivePose(b, world.g, h, tx, ty, lerp(z0, zE, w1), (r0 * Math.PI) / 180, 0, 0, 0, 920, 61, 920, 61, 920, 61, (zE - z0) * dw1, vxT, vyT);
+        } else {
+          const v = (u - uE) / (1 - uE), t2 = (1 - uE) * dur, w2 = v * v * (3 - 2 * v), dw2 = (6 * v * (1 - v)) / t2;
+          const m0x = -dc * m2, m0y = -ds * m2;
+          const tx = hermite(xE, s.fly.x, m0x, 0, v), ty = hermite(yE, s.fly.y, m0y, 0, v);
+          const vxT = dHermite(xE, s.fly.x, m0x, 0, v) / t2, vyT = dHermite(yE, s.fly.y, m0y, 0, v) / t2;
+          const bell = 16 * v * v * (1 - v) * (1 - v), dbell = (32 * v * (1 - v) * (1 - 2 * v)) / t2, arcH = (32 + idx * 6) * k;
+          const tz = lerp(zE, zBase, w2) + arcH * bell, vzT = (zBase - zE) * dw2 + arcH * dbell;
+          const dr = ((s.fly.r - r0 + 540) % 360) - 180;
+          const yaw = ((r0 + dr * smooth(clamp(v / 0.88))) * Math.PI) / 180;
+          const bankX = clamp(-vyT * 0.000045, -0.04, 0.04) * bell, bankY = clamp(vxT * 0.000045, -0.04, 0.04) * bell;
+          drivePose(b, world.g, h, tx, ty, tz, yaw, 0, bankX, bankY, 920, 61, 920, 61, 920, 61, vzT, vxT, vyT);
+        }
       } else {
+        b.noPair = false;
         const gDur = Math.max(s.fly.dur, 0.1), u = clamp((flights.t - s.fly.at) / gDur);
-        const w = u * u * (3 - 2 * u), dw = (6 * u * (1 - u)) / gDur;
-        const idx = d.pile.length, [px, py, pr] = pilePose(d, idx, s), z1 = pileZ3(d, idx, idx + 1);
-        const x0 = s.fly.x0 ?? s.x, y0 = s.fly.y0 ?? s.y, r0 = s.fly.r0 ?? s.rot;
-        const inLen = Math.min(s.w, s.h) * 1.3 + 28 * k, m1x = dc * inLen, m1y = ds * inLen;
-        const tx = hermite(x0, px, 0, m1x, w), ty = hermite(y0, py, 0, m1y, w);
-        const vxT = dHermite(x0, px, 0, m1x, w) * dw, vyT = dHermite(y0, py, 0, m1y, w) * dw;
-        const phi0 = s.fly.open ? Math.PI : 0, phi = phi0 * (1 - smooth(clamp(u / 0.65)));
-        const halfSpan = phi0 ? (hinged(s) ? 0 : s.w) * 0.5 * Math.abs(Math.sin(phi)) : 0;
-        const bell = 16 * u * u * (1 - u) * (1 - u), dbell = (32 * u * (1 - u) * (1 - 2 * u)) / gDur;
-        const tz = Math.max(lerp(zBase, z1, w) + 20 * k * bell, zBase + halfSpan + 4 * k);
-        const vzT = (z1 - zBase) * dw + 20 * k * dbell;
-        const yaw = (lerp(r0, pr, smooth(clamp(u / 0.82))) * Math.PI) / 180;
-        drivePose(b, world.g, h, tx, ty, tz, yaw, phi, 0, 0, 1050, 65, 1050, 65, 900, 60, vzT, vxT, vyT);
+        const { W: bW, D: bD } = boxDims(d), pw = Math.min(s.w, s.h);
+        const bx = d.body ? d.body.x[0] : d.x, by = d.body ? d.body.x[1] : (d.spotY ?? d.y);
+        const idx = s.fly.slotIdx ?? d.pile.length, [, , pr] = pilePose(d, idx, s), z1 = pileZ3(d, idx, idx + 1);
+        const lt = d.lidT || 0, peek = (3.5 + idx * 3.2 + (d.peekT || 0) * 11) * k * (1 - lt) - 1.5 * k * lt;
+        const lx1 = -bW / 2 + pw / 2 - peek, lxM = -bW / 2 - pw / 2 - 14 * k;
+        const zM = z1 + 2.5 * k + lt * (bD + 16 * k);
+        const x0 = s.fly.x0 ?? s.x, y0 = s.fly.y0 ?? s.y, z0 = s.fly.z0 ?? (zBase + s.lift * T.lift);
+        const r0 = s.fly.r0 ?? s.rot, dr = ((pr - r0 + 540) % 360) - 180;
+        const dx0 = x0 - bx, dy0 = y0 - by, lx0 = dc * dx0 + ds * dy0, ly0 = -ds * dx0 + dc * dy0;
+        const phi0 = s.fly.phi0 ?? (s.fly.open ? Math.PI : 0);
+        let lx = lx1, ly = 0, vLx = 0, vLy = 0, tz = z1, vzT = 0, phi = 0, yawDeg = pr, kz = 1150, dz = 68;
+        if (s.fly.poised) {
+          const w = u * u * (3 - 2 * u), dw = (6 * u * (1 - u)) / gDur;
+          lx = lerp(lx0, lx1, w); vLx = (lx1 - lx0) * dw;
+          ly = lerp(ly0, 0, smooth(clamp(u / 0.4)));
+          tz = lerp(z0, z1, w); vzT = (z1 - z0) * dw;
+          yawDeg = r0 + dr * smooth(clamp(u / 0.4));
+        } else {
+          const uM = 0.58, slideSp = (lx1 - lxM) * 1.4;
+          phi = phi0 * (1 - smooth(clamp(u / 0.42)));
+          const halfSpan = Math.abs(phi) > 1e-3 ? (hinged(s) ? 0 : s.w) * 0.5 * Math.abs(Math.sin(phi)) : 0;
+          yawDeg = r0 + dr * smooth(clamp(u / 0.44));
+          if (u <= uM) {
+            const v = u / uM, dv = 1 / (uM * gDur), w = v * v * (3 - 2 * v), dw = 6 * v * (1 - v) * dv;
+            const m1 = slideSp * (uM / (1 - uM)), tLy = clamp(v / 0.82);
+            lx = hermite(lx0, lxM, 0, m1, v); vLx = dHermite(lx0, lxM, 0, m1, v) * dv;
+            ly = lerp(ly0, 0, smooth(tLy)); vLy = v < 0.82 ? (-ly0 * 6 * tLy * (1 - tLy) * dv) / 0.82 : 0;
+            const bell = 16 * v * v * (1 - v) * (1 - v), dbell = 32 * v * (1 - v) * (1 - 2 * v) * dv;
+            tz = Math.max(lerp(z0, zM, w) + 16 * k * bell, zBase + halfSpan + 4 * k);
+            vzT = (zM - z0) * dw + 16 * k * dbell;
+            kz = 280; dz = 34; // soft Z spring lets hollowBoxShape's solid 3D roof support cards sliding off the roof
+          } else {
+            const v = (u - uM) / (1 - uM), dv = 1 / ((1 - uM) * gDur), w = v * v * (3 - 2 * v), dw = 6 * v * (1 - v) * dv;
+            lx = hermite(lxM, lx1, slideSp, 0, v); vLx = dHermite(lxM, lx1, slideSp, 0, v) * dv;
+            ly = 0; vLy = 0;
+            tz = lerp(zM, z1, w); vzT = (z1 - zM) * dw;
+          }
+        }
+        const tx = bx + dc * lx - ds * ly, ty = by + ds * lx + dc * ly;
+        const vxT = dc * vLx - ds * vLy, vyT = ds * vLx + dc * vLy;
+        drivePose(b, world.g, h, tx, ty, tz, (yawDeg * Math.PI) / 180, phi, 0, 0, 1350, 74, kz, dz, 1150, 68, vzT, vxT, vyT);
       }
       continue;
     }
+    b.noPair = false; b.noCardPair = false;
     if (b.held && desk.probeKey !== s.key) { b.held = false; world.wake(b); }
-    b.noPair = false;
-    if (s.falling && (b.sleep || (b.touch && Math.hypot(b.v[0], b.v[1], b.v[2]) < 12 * k && Math.hypot(b.w[0], b.w[1], b.w[2]) < 0.3))) s.falling = false;
-    if (s.dragging && s.dragTarget) {
+    if (s.motion.k === 'fall' && (b.sleep || (b.touch && Math.hypot(b.v[0], b.v[1], b.v[2]) < 12 * k && Math.hypot(b.w[0], b.w[1], b.w[2]) < 0.3))) setMotion(s, REST);
+    if (s.motion.k === 'drag' && s.motion.target) {
       b.grab = null; world.wake(b);
-      const dtg = s.dragTarget, sn = smooth(s.snap || 0), d = sn > 0 ? pageDeck(s.region) : null;
-      b.noPair = b.x[2] < zBase + 12 * k || sn > 0.02;
+      const dtg = s.motion.target, sn = smooth(s.snap || 0), d = sn > 0 && desk.dealing ? pageDeck(s.region) : null;
       const [tx, ty] = desk.unproj(s.region, dtg.cx, dtg.cy, b.x[2]);
       const sway = clamp(b.v[0] * 0.000045, -0.045, 0.045), yaw = dtg.yaw + sway;
       const sgnX = !hinged(s) && s.flipTo ? -1 : 1;
@@ -260,26 +373,33 @@ function stepForces(h: number) {
       const cyT = ty - (Math.sin(yaw) * sgnX * dtg.lx + Math.cos(yaw) * dtg.ly);
       const zLift = zBase + T.lift;
       const tiltX = clamp(-b.v[1] * 0.00014, -0.1, 0.1), tiltY = clamp(b.v[0] * 0.00014, -0.1, 0.1);
+      const vxF = (dtg.vx || 0) * 0.45, vyF = (dtg.vy || 0) * 0.45;
       if (d && sn > 0.01) {
         const [mx, my, mr] = desk.mouthPose(d, d.pile.length, s);
-        const phi = basePhi * (1 - sn);
-        const zMouth = Math.max(pileZ3(d, d.pile.length, d.pile.length + 1) + 6 * k, zBase + s.w * 0.5 * Math.abs(Math.sin(phi)) + 4 * k);
+        const phi = basePhi * (1 - sn), bD = boxDims(d).D, lt = d.lidT || 0;
+        const zMouth = Math.max(pileZ3(d, d.pile.length, d.pile.length + 1) + 5 * k, zBase + s.w * 0.5 * Math.abs(Math.sin(phi)) + 4 * k) + lt * (bD + 16 * k);
+        const mrRad = (mr * Math.PI) / 180, dYaw = Math.atan2(Math.sin(mrRad - yaw), Math.cos(mrRad - yaw));
         drivePose(b, world.g, h, lerp(cxT, mx, sn), lerp(cyT, my, sn), lerp(zLift, zMouth, sn),
-          lerp(yaw, (mr * Math.PI) / 180, sn), phi, tiltX * (1 - sn), tiltY * (1 - sn), 680, 52, 320, 36, 480, 44);
+          yaw + dYaw * sn, phi, tiltX * (1 - sn), tiltY * (1 - sn), 2200, 94, 720, 54, 720, 54, 0, vxF * (1 - sn), vyF * (1 - sn));
       } else {
-        drivePose(b, world.g, h, cxT, cyT, zLift, yaw, basePhi, tiltX, tiltY, 680, 52, 240, 31, 440, 42);
+        drivePose(b, world.g, h, cxT, cyT, zLift, yaw, basePhi, tiltX, tiltY, 3400, 116, 1100, 66, 780, 56, 0, vxF, vyF);
       }
       continue;
     }
     if (b.grab) b.grab = null;
-    if (s.kb) {
-      world.wake(b); b.noPair = !!s.keyHeld;
-      if (!s.keyHeld && Math.hypot(s.kb.tx - b.x[0], s.kb.ty - b.x[1]) < 1.5) s.kb = null;
-      else drivePose(b, world.g, h, s.kb.tx, s.kb.ty, s.keyHeld ? zBase + 0.3 * T.lift : -1, (s.rot * Math.PI) / 180, hinged(s) ? 0 : Math.max(s.flipTo, smooth(s.snap || 0)) * Math.PI, 0, 0, 560, 46, 300, 35, 420, 40);
+    const m = s.motion;
+    if (m.k === 'nudge') {
+      world.wake(b);
+      const held = performance.now() < m.until;
+      if (!held && (Math.hypot(m.tx - b.x[0], m.ty - b.x[1]) < 1.5 || (m.t += h) > 0.6)) {
+        setMotion(s, { k: 'fall' });
+      } else {
+        drivePose(b, world.g, h, m.tx, m.ty, held ? zBase + 0.3 * T.lift : -1, (s.rot * Math.PI) / 180, basePhi * (1 - smooth(s.snap || 0)), 0, 0, 560, 46, 300, 35, 420, 40);
+      }
       continue;
     }
     if (s.flipActive) {
-      world.wake(b); b.noPair = (s.flipU || 0) < 0.9;
+      world.wake(b);
       const dur = Math.max(0.15, T.flipS * (s.flipTo ? 1 : MOTION.exit));
       const u = (s.flipU = Math.min(1, (s.flipU || 0) + h / dur));
       const eRot = smooth(clamp((u - 0.12) / 0.76));
@@ -293,13 +413,13 @@ function stepForces(h: number) {
       if (u >= 1) s.flipActive = false;
       continue;
     }
-    if (s.hoverOn && !s.falling) {
+    if (s.hoverOn && s.motion.k !== 'fall') {
       world.wake(b);
       const sgn = b.R[8] < 0 ? -1 : 1;
       const [ax, ay, aYaw, az, tx0, ty0] = (s.hoverAnchor ??= [b.x[0], b.x[1], Math.atan2(-b.R[1], b.R[4]), Math.min(b.x[2], zBase + 10 * k), -b.R[5] * sgn, b.R[2] * sgn]);
       const hx = desk.mouse && !desk.probing ? clamp((desk.mouse.x + cam.x - b.x[0]) / Math.max(s.w * 0.5, 1), -1, 1) * 0.052 : 0;
       const hy = desk.mouse && !desk.probing ? clamp((desk.mouse.y - b.x[1]) / Math.max(s.h * 0.5, 1), -1, 1) * 0.052 : 0;
-      drivePose(b, world.g, h, ax, ay, Math.max(zBase, az) + 0.12 * T.lift, aYaw, basePhi, tx0 + hx, ty0 + hy, 140, 24, 180, 27, 280, 33);
+      drivePose(b, world.g, h, ax, ay, Math.max(zBase, az) + 0.12 * T.lift, aYaw, basePhi, tx0 + hx, ty0 + hy, 360, 38, 440, 42, 540, 46);
       stepDeskPlane(s, b, world, h, k);
       continue;
     }
@@ -329,14 +449,22 @@ function stepForces(h: number) {
 }
 
 const POSE = new Float64Array(3), QUAT = new Float64Array(4), FPOS = new Float64Array(3), FQUAT = new Float64Array(4);
+const lidStates = new WeakMap<Card, { lp: NonNullable<ReturnType<typeof boxLidPose>>; opening: boolean; prevMinX: number }>();
 const N_FLAP = 4;
 function dropFlaps(s: Card, world: World) {
   if (!s.flaps) return;
   for (const fb of s.flaps) world.remove(fb);
   s.flaps = null;
 }
+// Every teardown of a card's body goes through here: its note flaps go with it, and nothing it was doing outlives it.
+function releaseBody(s: Card) {
+  const world = desk.phys?.world;
+  if (world) { dropFlaps(s, world); if (s.body) world.remove(s.body); }
+  Object.assign(s, { body: null, flaps: null, noteSplit: false, wasAwake: false });
+  if (s.motion.k === 'fall' || s.motion.k === 'nudge') setMotion(s, REST);
+}
 function noteBodyShape(s: Card, W: number, H: number, D: number, split: boolean) {
-  if (!split) return boxShape(W, H, D, Math.min(W, H) / 3);
+  if (!split) return boxShape(W, H, D, Math.min(W, H) / 4);
   const sh = desk.STRIP * (s.k || 1);
   return boxShape(W, sh, D, Math.min(W, sh) / 2, (sh - H) / 2);
 }
@@ -345,12 +473,16 @@ function addBody(world: World, sh: ReturnType<typeof boxShape>, m: number, x: nu
   b.pairFriction = CARD_PAIR_MU;
   return b;
 }
+const sortedSources: Card[] = [];
 function syncBodies(advDt = 0) {
   const P = desk.phys;
   if (!P) return;
   const { world } = P, k = desk.view.k, on = !desk.view.phone && !!desk.gpu && !reduced;
   const underTurn = (x: number, y: number, r: number) => turn.on && -(x - (turn.from + 1) * desk.view.w) * Math.cos(turn.a) - (y - desk.view.h) * Math.sin(turn.a) - r > turn.d;
-  for (const s of [...sources].sort((a, b) => a.z - b.z)) {
+  sortedSources.length = sources.length;
+  for (let i = 0; i < sources.length; i++) sortedSources[i] = sources[i];
+  sortedSources.sort((a, b) => a.z - b.z);
+  for (const s of sortedSources) {
     const d = pageDeck(s.region), { W, H, D } = dims(s), x = s.x, y = s.y, a = (s.rot * Math.PI) / 180;
     const activePage = turn.on && s.region === turn.from;
     const incomingReady = turn.on && s.region === turn.to && !!turn.arrived && !(s.more && (s.wait || 0) > 0);
@@ -358,24 +490,87 @@ function syncBodies(advDt = 0) {
     const split = hinged(s) && !!s.ch && !s.fly && !s.deck && !s.tossed;
     const expBound = split ? noteBodyShape(s, W, H, D, true).bound : Math.hypot(W, H, D) / 2;
     if (s.body && (!want || (!s.tossed && !s.more && !!s.noteSplit === split && Math.abs(s.body.bound - expBound) > 1e-4))) {
-      dropFlaps(s, world); world.remove(s.body); s.body = null; s.noteSplit = false;
+      releaseBody(s);
     }
     if (!want || s.tossed) { if (s.flaps) dropFlaps(s, world); continue; }
     if (desk.probeKey === s.key) {
       dropFlaps(s, world);
       POSE.set([x, y, D / 2 + s.lift * T.lift]);
       targetQuat(a, hinged(s) ? 0 : s.flipTo * Math.PI, 0, 0, QUAT);
-      s.body ||= addBody(world, boxShape(W, H, D, Math.min(W, H) / 3), mass(s), x, y, POSE[2], QUAT, 0, 0, T.friction, 10);
+      s.body ||= addBody(world, boxShape(W, H, D, Math.min(W, H) / 4), mass(s), x, y, POSE[2], QUAT, 0, 0, T.friction, 10);
       world.hold(s.body, POSE, QUAT);
       continue;
     }
     if (s.more) {
+      const lp = boxLidPose(s);
       if (!s.body) {
-        const lid = lidOf(s), bd = boxDims(s), lidReach = lid ? bd.D + Math.max(8 * (s.k || 1), lid.w - bd.t) : 0;
-        const sh = hollowBoxShape(W, H, D, 20 * k, () => !s.tossed && (s.lidT || 0) > 0.5, lidReach);
+        const sh = hollowBoxShape(W, H, D, 20 * k);
         targetQuat(a, 0, 0, 0, QUAT);
         s.body = addBody(world, sh, mass(s), s.spot + s.bx.at, s.spotY ?? y, D / 2, QUAT, 0, 0, T.friction, 10);
+        s.body.isBox = true;
         s.body.sleep = s.bx.t >= 1;
+      }
+      if (lp) {
+        const dLid = (s.lidT || 0) - (s.lidPrev ?? (s.lidT || 0));
+        s.lidPrev = s.lidT || 0;
+        let state = lidStates.get(s);
+        if (!state || !s.flaps) {
+          state = { lp, opening: false, prevMinX: lp.minX };
+          lidStates.set(s, state);
+          const fm = mass(s) * 0.012, maxR = Math.hypot(lp.hw + D + lp.flapW, lp.hh, lp.hd + lp.flapW) + 4 * k;
+          const lidSdf = (n: Float64Array) => {
+            const cur = state!.lp, x = n[0], yy = n[1], z = n[2], prev = n[3], tw = 0.8 * k, hh = cur.hh;
+            let bestD = Infinity, bvx = 0, bvz = 1;
+            const seg = (ax: number, az: number, bx1: number, bz1: number) => {
+              const dx = bx1 - ax, dz = bz1 - az, L2 = dx * dx + dz * dz;
+              const t = L2 > 1e-6 ? clamp(((x - ax) * dx + (z - az) * dz) / L2) : 0;
+              const vx = x - (ax + t * dx), vz = z - (az + t * dz), d2 = Math.hypot(vx, vz);
+              if (d2 < bestD) { bestD = d2; bvx = vx; bvz = vz; }
+            };
+            seg(cur.x0, cur.z0, cur.x1, cur.z1);
+            seg(cur.x1, cur.z1, cur.x2, cur.z2);
+            const qxz = bestD - tw, qy = Math.abs(yy) - hh;
+            if (cur.minX < -cur.hw - 0.5 && x < -cur.hw + tw && x > cur.minX - 0.5 && Math.abs(yy) < hh + tw) {
+              let zCeil = -1e9;
+              if (cur.x1 < cur.x0 - 0.5 && x >= cur.x1) zCeil = cur.z0 + clamp((x - cur.x0) / (cur.x1 - cur.x0)) * (cur.z1 - cur.z0);
+              else if (cur.x2 < cur.x1 - 0.5) zCeil = cur.z1 + clamp((x - cur.x1) / (cur.x2 - cur.x1)) * (cur.z2 - cur.z1);
+              const touched = qxz <= 0.4 || z >= zCeil - tw - 1.5;
+              if (zCeil > -1e8 && z < zCeil + tw + (prev === -1 ? 4 : 0.5) && ((state!.opening && prev !== 1 && touched) || (prev === -1 && cur.lt > 0.002))) {
+                const dxOut = x - cur.minX, dyOut = hh - Math.abs(yy);
+                if (dyOut < dxOut && dyOut < 10 * k) {
+                  n[0] = 0; n[1] = (Math.sign(yy) || 1) * 0.98; n[2] = 0.2; n[3] = -Math.max(0.1, dyOut); n[4] = -1;
+                } else {
+                  n[0] = -0.98; n[1] = 0; n[2] = 0.2; n[3] = -Math.min(Math.max(0.1, dxOut), 10 * k); n[4] = -1;
+                }
+                return;
+              }
+            }
+            if (qxz > 0 || qy > 0) {
+              const mx = Math.max(qxz, 0), my = Math.max(qy, 0), dl = Math.hypot(mx, my) || 1;
+              const inv = bestD > 1e-5 ? 1 / bestD : 0, nxz = bestD > 1e-5 ? bvx * inv : 0, nzz = bestD > 1e-5 ? bvz * inv : 1;
+              n[0] = (mx / dl) * nxz; n[1] = (my / dl) * (Math.sign(yy) || 1); n[2] = (mx / dl) * nzz; n[3] = dl; n[4] = 1;
+            } else if (qxz >= qy) {
+              const inv = bestD > 1e-5 ? 1 / bestD : 0;
+              n[0] = bestD > 1e-5 ? bvx * inv : 0; n[1] = 0; n[2] = bestD > 1e-5 ? bvz * inv : 1; n[3] = qxz; n[4] = 1;
+            } else {
+              n[0] = 0; n[1] = Math.sign(yy) || 1; n[2] = 0; n[3] = qy; n[4] = 1;
+            }
+          };
+          const fb = world.add({ points: new Float64Array(0), bound: maxR, sdf: lidSdf, mass: fm, inertia: [fm * 100, fm * 100, fm * 100], friction: 0.2, bounce: 0.04, damp: 8, x: s.body.x, q: s.body.q });
+          fb.pairFriction = CARD_PAIR_MU; fb.isBox = true; fb.ignore = s.body; world.hold(fb, s.body.x, s.body.q);
+          s.flaps = [fb];
+        } else {
+          const fb = s.flaps[0];
+          state.lp = lp; state.opening = dLid < -1e-5; state.prevMinX = lp.minX;
+          if (Math.abs(dLid) > 1e-5 || !s.body.sleep || s.body.moved) {
+            world.move(fb, s.body.x, s.body.q, advDt);
+            if (Math.abs(dLid) > 1e-5) {
+              fb.held = true; fb.sleep = false; fb.still = 0; fb.moved = true;
+            }
+          } else if (!fb.sleep) {
+            world.hold(fb, s.body.x, s.body.q);
+          }
+        }
       }
       continue;
     }
@@ -416,34 +611,53 @@ function syncBodies(advDt = 0) {
   }
 }
 
-function spawnCardBody(s: Card, x: number, y: number, z: number, yawRad: number, phi: number, vx: number, vz: number, noPair: boolean, friction = T.friction, damp = 12) {
+function spawnCardBody(s: Card, x: number, y: number, z: number, yawRad: number, phi: number, vx: number, vz: number, friction = T.friction, damp = 12) {
   const { world } = throwWorld(), { W, H, D } = dims(s);
-  if (s.body) world.remove(s.body);
+  releaseBody(s);
   targetQuat(yawRad, phi, 0, 0, QUAT);
-  s.body = addBody(world, boxShape(W, H, D, Math.min(W, H) / 3), mass(s), x, y, z, QUAT, vx, vz, friction, damp);
-  s.body.noPair = noPair; world.wake(s.body);
+  s.body = addBody(world, boxShape(W, H, D, Math.min(W, H) / 4), mass(s), x, y, z, QUAT, vx, vz, friction, damp);
+  world.wake(s.body);
 }
 
 function launchFlightBody(s: Card, slotIdx = 0, pileCount = 1) {
-  const { D } = dims(s);
+  const { D } = dims(s), k = desk.view.k;
   if (s.fly) {
-    if (s.body) { s.fly.x0 = s.body.x[0]; s.fly.y0 = s.body.x[1]; s.fly.r0 = (Math.atan2(-s.body.R[1], s.body.R[4]) * 180) / Math.PI; }
-    else { s.fly.x0 ??= s.x; s.fly.y0 ??= s.y; s.fly.r0 ??= s.rot; }
+    if (s.body) {
+      s.fly.x0 = s.body.x[0]; s.fly.y0 = s.body.x[1];
+      s.fly.r0 = (Math.atan2(-s.body.R[1], s.body.R[4]) * 180) / Math.PI;
+      if (s.fly.in) {
+        s.fly.z0 = s.body.x[2];
+        s.fly.phi0 = hinged(s) ? 0 : Math.atan2(-s.body.R[6], s.body.R[8]);
+      }
+    } else {
+      s.fly.x0 ??= s.x; s.fly.y0 ??= s.y; s.fly.r0 ??= s.rot;
+      if (s.fly.in) { s.fly.z0 = D / 2 + s.lift * T.lift; s.fly.phi0 = s.fly.open ? Math.PI : 0; }
+    }
+    if (s.fly.in) {
+      const d = s.fly.deck, { W: bW, D: bD } = boxDims(d), pw = Math.min(s.w, s.h);
+      const bx = d.body ? d.body.x[0] : d.x, by = d.body ? d.body.x[1] : (d.spotY ?? d.y);
+      const da = (d.rot * Math.PI) / 180, dc = Math.cos(da), ds = Math.sin(da);
+      const lx0 = dc * ((s.fly.x0 ?? s.x) - bx) + ds * ((s.fly.y0 ?? s.y) - by);
+      const ly0 = -ds * ((s.fly.x0 ?? s.x) - bx) + dc * ((s.fly.y0 ?? s.y) - by);
+      const [, , pr] = pilePose(d, slotIdx, s), dr = Math.abs((((pr - (s.fly.r0 ?? s.rot)) + 540) % 360) - 180);
+      s.fly.poised = (d.lidT || 0) < 0.2 && lx0 <= -bW * 0.5 - pw * 0.4 && Math.abs(ly0) <= 14 * k && (s.fly.z0 ?? 0) <= bD - 4 * k && dr < 10 && Math.abs(s.fly.phi0 ?? 0) < 0.25;
+    }
     s.fly.slotIdx = slotIdx;
   }
   if (!s.body) {
     const phi0 = s.fly?.out ? 0 : !hinged(s) && s.face > 0.5 ? Math.PI : 0;
     const z0 = s.fly?.out && s.fly.deck ? pileZ3(s.fly.deck, slotIdx, pileCount) : D / 2 + s.lift * T.lift;
-    spawnCardBody(s, s.x, s.y, z0, (s.rot * Math.PI) / 180, phi0, 0, 0, true);
+    if (s.fly?.out) s.fly.z0 = z0;
+    spawnCardBody(s, s.x, s.y, z0, (s.rot * Math.PI) / 180, phi0, 0, 0);
   } else {
-    s.body.held = false; s.body.noPair = true;
+    s.body.held = false;
     throwWorld().world.wake(s.body);
   }
 }
 
 function spawnPulledBody(s: Card, mx: number, my: number, mr: number, z0: number) {
   const k = desk.view.k, startYaw = (lerp(mr, s.slot?.r ?? 0, 0.65) * Math.PI) / 180;
-  spawnCardBody(s, mx, my, Math.min(z0, 14 * k), startYaw, 0, -240 * k, 15 * k, false);
+  spawnCardBody(s, mx, my, Math.min(z0, 14 * k), startYaw, 0, -240 * k, 15 * k);
 }
 
 const markTossed = (s: Card) => Object.assign(s, { tossed: true, tossedT: 0, pageLaunched: false, fade: 0, eat: 0, exit: null });
@@ -454,29 +668,47 @@ function unpinPage(region: number) {
   syncBodies();
   const d = pageDeck(region);
   if (d && d.body) {
-    markTossed(Object.assign(d, { lidT: 0, dropping: false, dealOnTouch: false, dirty: true }));
-    d.body.held = false; d.body.noPair = false; world.wake(d.body);
-    const { W: bW, D: bD } = boxDims(d), stacked = d.pile.splice(0), n = Math.max(1, stacked.length);
-    const da = (d.rot * Math.PI) / 180, dc = Math.cos(da), ds = Math.sin(da);
+    const prevLid = d.lidT || 0, prevPeek = d.peekT || 0;
+    bodyPose(d, POS, ROT);
+    const bx = POS[0], by = POS[1], bz = Math.min(POS[2], 1200);
+    const { W: bW, H: bH, D: bD } = boxDims(d), stacked = d.pile.splice(0), n = Math.max(1, stacked.length);
+    dropFlaps(d, world);
+    markTossed(Object.assign(d, { lidT: prevLid, peekT: 0, dropping: false, dealOnTouch: false, dirty: true }));
+    const lp = boxLidPose(d);
+    if (lp) {
+      const sh = hollowBoxShape(bW, bH, bD, 20 * k), m = mass(d), extra: number[] = [];
+      for (const [lx, lz] of [[0.5 * (lp.x0 + lp.x1), 0.5 * (lp.z0 + lp.z1)], [lp.x1, lp.z1], [0.5 * (lp.x1 + lp.x2), 0.5 * (lp.z1 + lp.z2)], [lp.x2, lp.z2]]) {
+        for (const ly of [-lp.hh, -0.5 * lp.hh, 0, 0.5 * lp.hh, lp.hh]) extra.push(lx, ly, lz);
+      }
+      const pts = new Float64Array(sh.points.length + extra.length);
+      pts.set(sh.points); pts.set(extra, sh.points.length);
+      const bound = Math.hypot(Math.max(lp.hw, Math.abs(lp.minX)), lp.hh, Math.max(lp.hd, Math.abs(lp.z1), Math.abs(lp.z2)));
+      world.update(d.body, { points: pts, bound, mass: m, inertia: sh.inertia(m) });
+    }
+    d.body.held = false; d.body.friction = 0.04; world.wake(d.body);
     stacked.forEach((s, idx) => {
-      const ur = s.w > s.h ? 90 : 0, lx = -bW / 2 + Math.min(s.w, s.h) / 2 - (3 + idx * 4) * k;
-      const lz = -bD / 2 + 3.2 * k + idx * Math.min(2.6 * k, (bD - 6.4 * k) / n);
-      spawnCardBody(s, d.x + dc * lx, d.y + ds * lx, bD / 2 + lz, ((d.rot + ur) * Math.PI) / 180, 0, 0, 0, false, 0.03, 1.5);
-      markTossed(Object.assign(s, { deck: null, flying: false, face: 0, flip: 0, flipTo: 0 }));
-      s.el.classList.remove('flying');
+      const ur = s.w > s.h ? Math.PI / 2 : 0, cu = Math.cos(ur), su = Math.sin(ur), pw = Math.min(s.w, s.h);
+      const peek = (3.5 + idx * 3.2 + prevPeek * 11) * k * (1 - prevLid);
+      const lx = -bW / 2 + pw / 2 - peek + 1.5 * k * prevLid;
+      const lz = -bD / 2 + pileZ3(d, idx, n);
+      const cx = bx + ROT[0] * lx + ROT[2] * lz, cy = by + ROT[3] * lx + ROT[5] * lz, cz = bz + ROT[6] * lx + ROT[8] * lz;
+      const yaw = Math.atan2(ROT[3] * cu + ROT[4] * su, ROT[0] * cu + ROT[1] * su);
+      spawnCardBody(s, cx, cy, cz, yaw, 0, 0, 0, 0.03, 1.5);
+      s.body!.noCardPair = true;
+      unstow(s); markTossed(s);
     });
   }
   for (const s of sources) {
-    if (s.region !== region || s.more || s.lid || s.deck || s.fly || s.gone || s.dragging || !s.body) continue;
-    Object.assign(s, { ch: null, flipActive: false, hoverOn: false, hoverAnchor: null, kb: null });
+    if (s.region !== region || s.more || s.lid || s.deck || s.fly || s.gone || s.motion.k === 'drag' || !s.body) continue;
+    Object.assign(s, { ch: null, flipActive: false, hoverOn: false, hoverAnchor: null }); setMotion(s, REST);
     s.el.classList.remove('turning');
     dropFlaps(s, world);
     if (s.noteSplit) {
-      const { W, H, D } = dims(s), m = mass(s), sh = boxShape(W, H, D, Math.min(W, H) / 3);
+      const { W, H, D } = dims(s), m = mass(s), sh = boxShape(W, H, D, Math.min(W, H) / 4);
       world.update(s.body, { points: sh.points, bound: sh.bound, mass: m, inertia: sh.inertia(m) });
       s.body.sdf = sh.sdf; s.noteSplit = false;
     }
-    s.body.held = false; s.body.noPair = false; markTossed(s);
+    s.body.held = false; s.body.friction = 0.04; s.body.noCardPair = true; markTossed(s);
   }
 }
 
@@ -496,24 +728,25 @@ const eats = (s: Card) => !T.leftover && s.kind !== 'deck';
 const eaten = (s: Card) => (s.tossed ? s.eat || 0 : 0);
 const outside = (x0: number, y0: number, x1: number, y1: number) => x0 > desk.view.w || x1 < 0 || y1 < 0 || y0 > (desk.view.phone ? desk.view.docH : desk.view.h);
 
-function tossedHull(s: Card) {
-  const { W, H, D } = dims(s), ox = s.region * desk.view.w, [eyeX, eyeY] = eyeOf();
+// The screen points of a W x H x D block at s's body pose, reaching xPad further left (an open lid); the pose's
+// height is capped at zCap.
+function screenCorners(s: Card, W: number, H: number, D: number, xPad: number, zCap = Infinity) {
   bodyPose(s, POS, ROT);
-  const cz = Math.min(POS[2], 1200), lidPad = s.more ? (lidOf(s)?.w || 0) : 0, pts: number[][] = [];
-  for (const lx of [-W / 2 - lidPad, W / 2]) for (const ly of [-H / 2, H / 2]) for (const lz of [-D / 2, D / 2]) {
-    const wx = POS[0] - ox + ROT[0] * lx + ROT[1] * ly + ROT[2] * lz;
-    const wy = POS[1] + ROT[3] * lx + ROT[4] * ly + ROT[5] * lz;
-    const wz = Math.min(EYE_F - 40, cz + ROT[6] * lx + ROT[7] * ly + ROT[8] * lz);
-    const sc = EYE_F / (EYE_F - wz);
-    pts.push([eyeX + (wx - eyeX) * sc, eyeY + (wy - eyeY) * sc]);
+  const ox = s.region * desk.view.w, [ex, ey] = eyeOf(), cz = Math.min(POS[2], zCap), pts: [number, number][] = [];
+  for (const lx of [-W / 2 - xPad, W / 2]) for (const ly of [-H / 2, H / 2]) for (const lz of [-D / 2, D / 2]) {
+    pts.push(project(ex, ey, POS[0] - ox + ROT[0] * lx + ROT[1] * ly + ROT[2] * lz, POS[1] + ROT[3] * lx + ROT[4] * ly + ROT[5] * lz, cz + ROT[6] * lx + ROT[7] * ly + ROT[8] * lz));
   }
-  return hull(pts);
+  return pts;
+}
+
+function tossedHull(s: Card) {
+  const { W, H, D } = dims(s);
+  return hull(screenCorners(s, W, H, D, s.more ? (lidOf(s)?.w || 0) : 0, 1200));
 }
 
 function finishTossed(s: Card) {
-  s.tossed = false; s.fade = 0; s.eat = 0; s.exit = null; s.dirty = true; s.noteSplit = false;
-  if (s.flaps && desk.phys) dropFlaps(s, desk.phys.world);
-  if (s.body) { desk.phys?.world.remove(s.body); s.body = null; }
+  s.tossed = false; s.fade = 0; s.eat = 0; s.exit = null; s.dirty = true;
+  releaseBody(s);
   if (s.more) { resetBox(s); s.gone = s.region !== desk.page; if (!s.gone) moveDeck(s); }
   else pileUp(s.region);
 }
@@ -533,33 +766,16 @@ function stepThrows(dt: number) {
 
   const advDt = Math.min(240, Math.max(0, Math.floor((tNext - world.time + 1e-9) * world.hz))) / world.hz;
   syncBodies(advDt);
-  frameBoxes = turn.on || desk.view.phone ? null : desk.keepOut(desk.page * w);
+  frameBoxes = turn.on || desk.view.phone ? null : keepOut(desk.page * w);
   const t0 = performance.now();
   world.advance(tNext);
   P.rem = tNext - world.time;
   desk.stats.throwMs = performance.now() - t0;
 
   const zBase = cardHD();
-  let foldOver = -1, turnSpeed = 0;
-  if (turn.on && turn.committed) {
-    for (let j = 0; j < sheet.X.length; j++) if (sheet.Z[j] > 1) foldOver = Math.max(foldOver, sheet.X[j]);
-    const spanT = Math.max(shT1 - shT0, 1e-4);
-    turnSpeed = Math.max((shD1 - shD0) / spanT, (1.8 * (w * Math.cos(turn.a) + h * Math.sin(turn.a))) / Math.max(T.turnS, 0.3));
-  }
   for (const s of sources) {
     if (s.tossed && s.body) {
       const b = s.body, { W, H, D } = dims(s);
-      if (turn.on && turn.committed && !s.pageLaunched && foldOver >= 0) {
-        const c = Math.cos(turn.a), sn = Math.sin(turn.a), spanA = w * c + h * sn;
-        const X = -(b.x[0] - (turn.from + 1) * w) * c - (b.x[1] - h) * sn;
-        if (X - b.bound <= foldOver) {
-          const om = (Math.PI * turnSpeed) / Math.max(spanA, 1);
-          b.v[0] -= (turnSpeed * c) * 0.5; b.v[1] -= (turnSpeed * sn) * 0.5;
-          b.v[2] += om * Math.max(120 * k, spanA - X);
-          b.w[0] += om * sn; b.w[1] -= om * c;
-          world.wake(b); s.pageLaunched = true;
-        }
-      }
       s.tossedT = (s.tossedT || 0) + dt;
       bodyPose(s, POS, ROT);
       const cz = Math.min(POS[2], 1200), bot = cz - (W * Math.abs(ROT[6]) + H * Math.abs(ROT[7]) + D * Math.abs(ROT[8])) / 2;
@@ -572,33 +788,42 @@ function stepThrows(dt: number) {
         }
         if (s.exit && eats(s)) s.eat = clamp((s.eat || 0) + dt / THROW.eat);
       }
-      const pts = tossedHull(s), xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+      const pts = tossedHull(s);
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (let i = 0; i < pts.length; i++) {
+        const px = pts[i][0], py = pts[i][1];
+        if (px < minX) minX = px; if (px > maxX) maxX = px;
+        if (py < minY) minY = py; if (py > maxY) maxY = py;
+      }
       const sPad = (Math.hypot(s.w, s.h) * 0.6 + THROW.fadeZ * k) * (1 - (s.fade || 0));
-      if (outside(Math.min(...xs) - sPad, Math.min(...ys) - sPad, Math.max(...xs) + sPad, Math.max(...ys) + sPad) || (s.eat || 0) >= 1) finishTossed(s);
+      if (outside(minX - sPad, minY - sPad, maxX + sPad, maxY + sPad) || (s.eat || 0) >= 1) finishTossed(s);
       continue;
     }
     if (!bodyPose(s, POS, ROT) || !s.body) continue;
-    const b = s.body;
+    const b = s.body, awake = !b.sleep || b.moved, needDom = awake || !!s.wasAwake;
+    s.wasAwake = awake;
     b.friction = T.friction; b.bounce = T.bounce;
     s.x = POS[0]; s.y = POS[1];
     s.rot = (Math.atan2(-ROT[1], ROT[4]) * 180) / Math.PI;
     if (s.more) {
       if (s.dropping && s.bx.t >= 0.65 && (b.touch || POS[2] <= boxDims(s).D * 0.5 + 3 * k)) {
         s.dropping = false;
-        if (s.dealOnTouch) { s.dealOnTouch = false; s.outFor = LID_WAIT; desk.drawFrom(s.region, { delay: 0.04, hold: false }); }
+        if (s.dealOnTouch) { s.dealOnTouch = false; s.outFor = LID_WAIT; desk.drawFrom(s.region, { delay: Math.max(0.06, T.lidS * 0.6), hold: false }); }
+        else desk.next();
       }
-      if (!b.sleep || b.moved) { s.dirty = true; desk.redraw = true; placeDom(s); }
+      if (needDom) { s.dirty = true; desk.redraw = true; placeDom(s); }
       continue;
     }
     s.lift = clamp(Math.max(0, POS[2] - zBase) / Math.max(T.lift, 1), 0, 2);
     if (!(hinged(s) && s.ch)) {
       s.face = ROT[8] < 0 ? 1 : 0;
       s.flip = s.flipActive ? clamp(s.flipU || 0, 0.001, 0.999) : s.flipTo;
-      s.el.classList.toggle('flipped', !s.flipActive && s.flipTo === 1 && ROT[8] < -0.7);
+      const nowFlipped = !s.flipActive && s.flipTo === 1 && ROT[8] < -0.7;
+      if (s.el.classList.contains('flipped') !== nowFlipped) { s.el.classList.toggle('flipped', nowFlipped); placeDom(s); }
       s.el.classList.toggle('turning', !!s.flipActive);
     }
     if (s.rel < 0 && !s.deck && (!s.fly || (s.fly.out && s.fly.launched && (b.touch || (flights.t - s.fly.at > 0.82 * DRAW.dur && b.x[2] < zBase + 6 * k))))) s.rel = 0;
-    if (!b.sleep || b.moved) placeDom(s);
+    if (needDom) placeDom(s);
   }
 }
 
@@ -635,15 +860,10 @@ function stepDecks(dt: number) {
 
 function overBoxScreen(d: Card, mx: number, my: number, pad: number) {
   if (!desk.gpu || desk.view.phone) return overDeck(d, mx + cam.x, my, pad);
-  bodyPose(d, POS, ROT);
-  const [eyeX, eyeY] = eyeOf(), ox = d.region * desk.view.w, bd = boxDims(d), lid = lidOf(d);
+  const bd = boxDims(d), lid = lidOf(d);
   const lidW = lid ? (1 - EASES.cubic(d.lidT || 0)) * (bd.D + Math.max(8 * (d.k || 1), lid.w - bd.t)) : 0;
   let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-  for (const lx of [-bd.W / 2 - lidW, bd.W / 2]) for (const ly of [-bd.H / 2, bd.H / 2]) for (const lz of [-bd.D / 2, bd.D / 2]) {
-    const wx = POS[0] - ox + ROT[0] * lx + ROT[1] * ly + ROT[2] * lz;
-    const wy = POS[1] + ROT[3] * lx + ROT[4] * ly + ROT[5] * lz;
-    const wz = Math.min(EYE_F - 40, POS[2] + ROT[6] * lx + ROT[7] * ly + ROT[8] * lz);
-    const sc = EYE_F / (EYE_F - wz), sx = eyeX + (wx - eyeX) * sc, sy = eyeY + (wy - eyeY) * sc;
+  for (const [sx, sy] of screenCorners(d, bd.W, bd.H, bd.D, lidW)) {
     if (sx < x0) x0 = sx; if (sx > x1) x1 = sx; if (sy < y0) y0 = sy; if (sy > y1) y1 = sy;
   }
   return mx >= x0 - pad && mx <= x1 + pad && my >= y0 - pad && my <= y1 + pad;
@@ -656,18 +876,20 @@ function stepBox(d: Card, dt: number) {
   const hitBox = !d.dropping && !!desk.mouse && ((pk?.kind === 'box' && pk.card === d) || overBoxScreen(d, desk.mouse.x, desk.mouse.y, (d.hover ? BOX.unhover : BOX.hover) * desk.view.k));
   d.hover = Number(hitBox);
   const nextPeek = lerp(d.peekT || 0, d.hover && d.pile.length > 0 ? 1 : 0, 1 - Math.exp(-dt / 0.1));
-  if (Math.abs(nextPeek - (d.peekT || 0)) > 1e-3) { d.peekT = nextPeek; desk.redraw = true; }
+  if (Math.abs(nextPeek - (d.peekT || 0)) > 1e-3) { d.peekT = nextPeek; d.dirty = true; desk.redraw = true; }
   let busy = false, drag = false;
   for (const s of sources) {
-    if (s.fly?.deck === d && (s.fly.in || flights.t < s.fly.at + 0.3 * DRAW.dur)) busy = true;
-    if (s.dragging && s.region === d.region) drag = true;
+    if (s.fly?.deck === d && (s.fly.in || flights.t < s.fly.at + 0.7 * DRAW.dur)) busy = true;
+    if (s.motion.k === 'drag' && s.region === d.region) drag = true;
   }
   if (busy || d.near || d.welcome || d.gatherAsk || d.drawAsk || d.focused || d.hover) d.outFor = LID_WAIT; else d.outFor -= dt;
   const open = d.outFor > 0, out = open || arriving(d) || d.pile.length > 0, to = out ? 0 : tuckAt(d) - (drag ? BOX.peek * desk.view.k : 0);
   if (b.to !== to) slideBox(d, to, MOTION.respond, out || drag ? easeOutQuart : EASES.cubic);
+  const prevLid = d.lidT;
   d.lidT = d.dropping && d.outFor <= 0 ? 1 : clamp(d.lidT + (open ? -dt : dt) / T.lidS);
-  if (d.gatherAsk && b.t >= 1 && d.lidT === 0) { d.gatherAsk = false; boxGather(d); }
-  if (d.drawAsk && d.lidT === 0) { const all = d.drawAsk.all; d.drawAsk = null; drawMore(d, all); }
+  if (Math.abs(d.lidT - prevLid) > 1e-4) { d.dirty = true; desk.redraw = true; }
+  if (d.gatherAsk && b.t >= 1 && d.lidT === 0) { d.gatherAsk = false; d.drawAsk = null; boxGather(d); }
+  else if (d.drawAsk && d.lidT === 0) { const all = d.drawAsk.all; d.drawAsk = null; drawMore(d, all); }
 }
 const arriving = (d: Card) => !!d.dropping || (d.wait || 0) > 0;
 
@@ -704,6 +926,6 @@ function stepTally(d: Card, dt: number) {
   desk.redraw = true;
 }
 
-return { placeDecks, unpinPage, arriveDeck, nearDeck, throwWorld, syncSheet, outside, BOX, resetBox, moveDeck, boxDims, eyeOf, lidOf,
-  tossedHull, tallySetup, eaten, stepDecks, stepThrows, mass, bodyPose, launchFlightBody, spawnPulledBody, finishTossed, overBoxScreen };
+return { placeDecks, releaseBody, unpinPage, arriveDeck, nearDeck, throwWorld, syncSheet, outside, BOX, resetBox, moveDeck, boxDims, boxLidPose, pileZ3, eyeOf, lidOf,
+  tossedHull, tallySetup, eaten, stepDecks, stepThrows, mass, bodyPose, launchFlightBody, spawnPulledBody, finishTossed, overBoxScreen, commitAtD };
 }

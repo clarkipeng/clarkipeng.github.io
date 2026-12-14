@@ -1,10 +1,13 @@
 import { currentDesk } from './state.ts';
-import { lerp, clamp, MOTION, smooth, LAND, ANGLE, EASES, EYE_F } from './tunables.ts';
+import { lerp, clamp, MOTION, smooth, LAND, ANGLE, EASES, DEBUG } from './tunables.ts';
 import type { Card } from './layout.ts';
 import { paperChain, stepChain, NS } from './note.ts';
 import type { Body as ChipBody } from './chips.ts';
 import { CN } from './chips.ts';
 import { DEVELOP_S } from './stamp.ts';
+import { obb, reach, cornerBox } from './bounds.ts';
+import { REST, away, setMotion } from './motion.ts';
+import { EYE_F, rayPlane, unproject } from './camera.ts';
 
 export type PickHit =
   | { kind: 'chip'; chip: ChipBody; lx: number; ly: number; t: number; wz: number }
@@ -14,18 +17,19 @@ export type PickHit =
 // The sticky note's paper (note.ts): links from the strip to its free edge; air drag, which damps its swinging; its
 // stiffness, the px it holds out straight before it droops; and how hard a finger lifts its free edge.
 const NOTE = { n: 16, drag: 0.03, bend: 50, lift: 12000 };
-const HOVER_DWELL = 0.18;
+const HOVER_DWELL = 0.075;
 
 export function mountCards() {
 const desk = currentDesk();
 const { cam, addEventListener, cursor, door, signal, sources, T, reduced, turn, next, hinged, paperL, placeDom,
-  drawStill } = desk;
+  drawStill, gesture } = desk;
 const deskX = (e: MouseEvent) => (desk.view.phone ? e.pageX : e.clientX + cam.x);
 const deskY = (e: MouseEvent) => (desk.view.phone ? e.pageY : e.clientY);
-let cursorVx = 0, cursorVy = 0, lastCx = -1e4, lastCy = -1e4, lastCt = 0;
+let cursorVx = 0, cursorVy = 0, lastCx = -1e4, lastCy = -1e4, lastCt = 0, pointerMoved = false;
 let dwellCard: Card | null = null, dwellT = 0, lockedCard: Card | null = null;
-let grabbing = false, skipNextClick = false;
-const PPOS = new Float64Array(3), PROT = new Float64Array(9);
+let grabbing = false;
+const PPOS = new Float64Array(3), PROT = new Float64Array(9), CPOS = new Float64Array(3), CROT = new Float64Array(9);
+let pickFrame = -1, pickX = NaN, pickY = NaN, pickCached: PickHit | null = null;
 signal.addEventListener('abort', () => { desk.root.style.cursor = ''; });
 
 function hitQuad(
@@ -49,25 +53,42 @@ function isUiOverlay(el: Element | null | undefined) {
   return !!el?.closest('.door, a, button, input, select, label, textarea, .adm, .links');
 }
 
+function mayHitOverlay(clientX: number, clientY: number) {
+  if (DEBUG) return true;
+  const w = desk.view.w, h = desk.view.h;
+  if (clientX >= w - 280 && (clientY <= 68 || clientY >= h - 220)) return true;
+  for (let i = 0; i < sources.length; i++) {
+    const s = sources[i];
+    if (s.flipTo && s.region === desk.page && !s.deck) return true;
+  }
+  return false;
+}
+
 // Single 3D camera-ray intersection matching project3 & depth24plus across chips, 3D box/lid, 3D sticky note, and 3D cards.
 function pick3D(clientX: number, clientY: number, ignoreChip?: ChipBody | null): PickHit | null {
   if (!desk.gpu || desk.view.phone || turn.on) return null;
-  if (!ignoreChip && isUiOverlay(document.elementFromPoint(clientX, clientY))) return null;
+  const cf = desk.clock?.raf ?? desk.clock?.frame ?? -2;
+  if (!ignoreChip && cf === pickFrame && clientX === pickX && clientY === pickY) return pickCached;
+  if (!ignoreChip && mayHitOverlay(clientX, clientY) && isUiOverlay(document.elementFromPoint(clientX, clientY))) {
+    pickFrame = cf; pickX = clientX; pickY = clientY; pickCached = null;
+    return null;
+  }
   const [eyeX, eyeY] = desk.eyeOf(), pageX0 = desk.page * desk.view.w;
   const ox = eyeX, oy = eyeY, oz = EYE_F, dx = clientX - eyeX, dy = clientY - eyeY, dz = -EYE_F;
   let best: PickHit | null = null, bestT = 1.25;
 
   for (const b of desk.chips?.bodies ?? []) {
     if (b === ignoreChip || b.frozen || b.m <= 0 || b.chip.region !== desk.page) continue;
-    const bx = b.x[0] - pageX0, by = b.x[1], bz = b.x[2], rad = b.p.bound + 3;
+    desk.chips.pose(b, CPOS, CROT);
+    const bx = CPOS[0] - pageX0, by = CPOS[1], bz = CPOS[2], rad = b.p.bound + 3;
     const qx = ox - bx, qy = oy - by, qz = oz - bz;
     const dd = dx * dx + dy * dy + dz * dz, qd = qx * dx + qy * dy + qz * dz;
     const disc = qd * qd - dd * (qx * qx + qy * qy + qz * qz - rad * rad);
     if (disc < 0) continue;
-    const R = b.R;
+    const R = CROT;
     const rox = R[0] * qx + R[3] * qy + R[6] * qz, roy = R[1] * qx + R[4] * qy + R[7] * qz, roz = R[2] * qx + R[5] * qy + R[8] * qz;
     const rdx = R[0] * dx + R[3] * dy + R[6] * dz, rdy = R[1] * dx + R[4] * dy + R[7] * dz, rdz = R[2] * dx + R[5] * dy + R[8] * dz;
-    if (Math.abs(rdz) > 0.12) {
+    if (Math.abs(rdz) > 0.12 * Math.sqrt(dd)) { // the ray isn't unit length: compare the cosine, not the raw component
       let t = -roz / rdz;
       for (let it = 0; it < 2; it++) {
         const lx0 = rox + t * rdx + b.c[0], ly0 = roy + t * rdy + b.c[1];
@@ -111,7 +132,7 @@ function pick3D(clientX: number, clientY: number, ignoreChip?: ChipBody | null):
         const ur = p.w > p.h ? Math.PI / 2 : 0, cu = Math.cos(ur), su = Math.sin(ur), pw = Math.min(p.w, p.h);
         const peek = (3.5 + idx * 3.2 + (d.peekT || 0) * 11) * desk.view.k * openAmt;
         const lx = -bW / 2 + pw / 2 - peek + 1.5 * desk.view.k * (d.lidT || 0);
-        const lz = -bD / 2 + 3.5 * desk.view.k + idx * Math.min(2.2 * desk.view.k, Math.max(0.5, (bD - 10 * desk.view.k) / n));
+        const lz = -bD / 2 + desk.pileZ3(d, idx, n);
         const cx = bx + PROT[0] * lx + PROT[2] * lz, cy = by + PROT[3] * lx + PROT[5] * lz, cz = bz + PROT[6] * lx + PROT[8] * lz;
         const hw = p.w / 2, hh = p.h / 2;
         const ux = (PROT[0] * cu + PROT[1] * su) * hw, uy = (PROT[3] * cu + PROT[4] * su) * hw, uz = (PROT[6] * cu + PROT[7] * su) * hw;
@@ -124,7 +145,7 @@ function pick3D(clientX: number, clientY: number, ignoreChip?: ChipBody | null):
 
   const hd = Math.max(0.4, T.cardThick * desk.view.k);
   for (const s of sources) {
-    if (s.region !== desk.page || s.more || s.lid || s.deck || s.gone || s.flying || s.tossed || (s.wait || 0) > 0) continue;
+    if (s.region !== desk.page || s.more || s.lid || s.deck || s.gone || away(s) || s.tossed || (s.wait || 0) > 0) continue;
     const sc = 1 - 0.014 * (s.squash || 0);
     let cx = 0, cy = 0, cz = 0;
     if (desk.bodyPose(s, PPOS, PROT)) {
@@ -172,13 +193,14 @@ function pick3D(clientX: number, clientY: number, ignoreChip?: ChipBody | null):
       bestT = Math.min(bestT, h.t); best = { kind: 'card', card: s, lx, ly, peel, t: h.t, wz: h.wz };
     }
   }
+  if (!ignoreChip) { pickFrame = cf; pickX = clientX; pickY = clientY; pickCached = best; }
   return best;
 }
 
 function syncCursor(pick?: PickHit | null) {
   if (!desk.gpu || desk.view.phone) { if (desk.root.style.cursor) desk.root.style.cursor = ''; return; }
   let want = '';
-  if (grabbing || sources.some((o) => o.dragging || o.ch?.hand)) want = 'grabbing';
+  if (grabbing || sources.some((o) => o.motion.k === 'drag' || o.ch?.hand)) want = 'grabbing';
   else if (pick) {
     if (pick.kind === 'chip') want = 'grab';
     else if (pick.kind === 'box') want = (!pick.card.dropping && (pick.card.wait || 0) <= 0) ? 'pointer' : '';
@@ -195,9 +217,7 @@ addEventListener('pointermove', (e) => {
   if (e.pointerType === 'mouse') desk.mouse = { x: e.clientX, y: e.clientY };
   door.at = { x: e.clientX, y: e.clientY };
   if (desk.gpu && !desk.view.phone) {
-    const pick = grabbing ? null : pick3D(e.clientX, e.clientY);
-    syncCursor(pick);
-    if (!grabbing && !pick && !isUiOverlay(e.target as Element | null)) cursor.amt = 1;
+    if (!grabbing && !isUiOverlay(e.target as Element | null)) pointerMoved = true;
   } else if (!(e.target as Partial<Element>).closest?.('.src')) {
     cursor.amt = 1;
   }
@@ -211,11 +231,8 @@ function rayCard(s: Card, clientX: number, clientY: number) {
     const a = (s.rot * Math.PI) / 180, c = Math.cos(a), sn = Math.sin(a);
     return { lx: c * dx + sn * dy, ly: -sn * dx + c * dy, wz: 0 };
   }
-  const [eyeX, eyeY] = desk.eyeOf(), ex = s.region * desk.view.w + eyeX, ey = eyeY;
-  const rx = clientX - eyeX, ry = clientY - eyeY, rz = -EYE_F;
-  const R = b.R, nx = R[2], ny = R[5], nz = R[8], den = rx * nx + ry * ny + rz * nz;
-  const t = Math.abs(den) > 1e-4 ? ((b.x[0] - ex) * nx + (b.x[1] - ey) * ny + (b.x[2] - EYE_F) * nz) / den : 1;
-  const wx = ex + t * rx, wy = ey + t * ry, wz = EYE_F + t * rz;
+  const [eyeX, eyeY] = desk.eyeOf(), ox = s.region * desk.view.w, R = b.R;
+  const [wx, wy, wz] = rayPlane(ox + eyeX, eyeY, ox + clientX, clientY, b.x[0], b.x[1], b.x[2], R[2], R[5], R[8]) ?? [ox + clientX, clientY, 0];
   const dx = wx - b.x[0], dy = wy - b.x[1], dz = wz - b.x[2];
   return { lx: R[0] * dx + R[3] * dy + R[6] * dz, ly: R[1] * dx + R[4] * dy + R[7] * dz, wz };
 }
@@ -223,32 +240,32 @@ function rayCard(s: Card, clientX: number, clientY: number) {
 function unproj(region: number, clientX: number, clientY: number, z: number): [number, number] {
   const py = desk.view.phone ? clientY + scrollY : clientY, x0 = desk.view.phone ? 0 : region * desk.view.w;
   if (!desk.gpu) return [desk.view.phone ? clientX : clientX + cam.x, py];
-  const [eyeX, eyeY] = desk.eyeOf(), q = Math.max(40, EYE_F - z) / EYE_F;
-  return [x0 + eyeX + (clientX - eyeX) * q, eyeY + (py - eyeY) * q];
+  const [eyeX, eyeY] = desk.eyeOf(), [x, y] = unproject(eyeX, eyeY, clientX, py, z);
+  return [x0 + x, y];
 }
 
 function syncHover(dt = 0) {
-  if (desk.view.phone || desk.probeKey || grabbing || sources.some((o) => o.dragging || o.ch?.hand)) {
+  if (desk.view.phone || desk.probeKey || grabbing || sources.some((o) => o.motion.k === 'drag' || o.ch?.hand)) {
     if (desk.gpu && !desk.view.phone) syncCursor(null);
     return;
   }
   let over: Card | null = null;
   let pick: PickHit | null = null;
-  if (desk.mouse) {
-    if (!desk.gpu) {
-      const raw = document.elementFromPoint(desk.mouse.x, desk.mouse.y);
-      if (raw && !raw.closest('.adm, .door, .links')) {
-        const el = raw.closest('.src');
-        over = (el && sources.find((o) => o.el === el)) || null;
-      }
-    } else {
-      pick = pick3D(desk.mouse.x, desk.mouse.y);
-      if (pick?.kind === 'card' || pick?.kind === 'box') over = pick.card;
+  if (desk.mouse && desk.gpu) {
+    pick = pick3D(desk.mouse.x, desk.mouse.y);
+    if (pick?.kind === 'card' || pick?.kind === 'box') over = pick.card;
+    else if (mayHitOverlay(desk.mouse.x, desk.mouse.y)) {
+      const backEl = document.elementFromPoint(desk.mouse.x, desk.mouse.y)?.closest('.src.flipped');
+      if (backEl) over = sources.find((o) => o.el === backEl) || null;
+    }
+    if (pointerMoved) {
+      pointerMoved = false;
+      if (!pick && !over && !(mayHitOverlay(desk.mouse.x, desk.mouse.y) && isUiOverlay(document.elementFromPoint(desk.mouse.x, desk.mouse.y)))) cursor.amt = 1;
     }
   }
   if (desk.gpu && !desk.view.phone) syncCursor(pick);
-  const lockBusy = lockedCard && (lockedCard.flipActive || lockedCard.falling || (hinged(lockedCard) && lockedCard.ch && !lockedCard.ch.rest));
-  if (lockedCard && !lockBusy && over !== lockedCard) lockedCard = null;
+  const lockBusy = lockedCard && (lockedCard.flipActive || lockedCard.motion.k === 'fall' || (hinged(lockedCard) && lockedCard.ch && !lockedCard.ch.rest));
+  if (lockedCard && !lockBusy && (!lockedCard.flipTo || over !== lockedCard)) lockedCard = null;
   if (!over || over.more || over === lockedCard) {
     dwellCard = null; dwellT = 0;
   } else if (over !== dwellCard) {
@@ -256,38 +273,62 @@ function syncHover(dt = 0) {
   } else {
     dwellT += dt;
   }
-  const active = over && !over.more && over !== lockedCard && (over.hoverOn || !desk.gpu || dwellT >= HOVER_DWELL) ? over : null;
+  const active = over && !over.more && over !== lockedCard && (over.hoverOn || dwellT >= HOVER_DWELL) ? over : null;
   for (const s of sources) setHover(s, s === active);
 }
 
 function setHover(s: Card, on: boolean) {
-  if (desk.view.phone || s.hoverOn === on || (on && ((hinged(s) && s.flipTo) || s.flipActive || s.flying || s.kind === 'deck'))) return;
+  if (desk.view.phone || s.hoverOn === on || (on && ((hinged(s) && s.flipTo) || s.flipActive || away(s) || s.kind === 'deck'))) return;
   s.hoverOn = on;
   if (on && !s.flipTo && s.playlist && !s.player) desk.makePlayer(s);
   if (on) desk.hovered = s; else if (desk.hovered === s) desk.hovered = null;
   if (s.body && desk.phys) desk.phys.world.wake(s.body);
 }
 
-// Phone & no-WebGPU fallback click + universal keyboard controls on each accessible .hit element.
+// Phone touch tap + universal keyboard controls on each accessible .hit element.
 for (const s of sources) {
   const hit = s.hit;
   hit.addEventListener('click', (e) => {
-    if (desk.gpu && !desk.view.phone) return;
+    if (!desk.gpu || !desk.view.phone) return;
     e.preventDefault();
-    if (s.flying) return;
+    if (away(s)) return;
     if (s.more) desk.deckClick(s, e);
     else flip(s);
   });
   if (s.more) { hit.addEventListener('focus', () => (s.focused = hit.matches(':focus-visible'))); hit.addEventListener('blur', () => (s.focused = false)); }
+  else hit.addEventListener('blur', () => { if (s.over) { s.over = false; const d = desk.pageDeck(s.region); if (d) d.welcome = false; } });
   hit.addEventListener('keydown', (e) => {
-    if ((e.key === 'Enter' || e.key === ' ') && !s.flying) { e.preventDefault(); if (s.more) desk.deckClick(s, e); else if (s.over) desk.putBack(s, desk.pageDeck(s.region)!); else flip(s); }
-    else if (ARROWS[e.key] && desk.gpu && !desk.view.phone && !s.flying && !s.dragging && s.kind !== 'deck') { e.preventDefault(); nudge(s, ARROWS[e.key], e.shiftKey); }
+    if ((e.key === 'Enter' || e.key === ' ') && !away(s)) {
+      e.preventDefault();
+      if (s.more) desk.deckClick(s, e);
+      else if (s.over) { const d = desk.pageDeck(s.region)!; s.over = false; d.welcome = false; desk.putBack(s, d); }
+      else flip(s);
+    }
+    else if (ARROWS[e.key] && desk.gpu && !desk.view.phone && !away(s) && s.motion.k !== 'drag' && s.kind !== 'deck') { e.preventDefault(); nudge(s, ARROWS[e.key], e.shiftKey); }
   });
+}
+
+function cancelInteractions() {
+  gesture.cancel(); // the live press, a card's, a chip's or the page corner's, ends through its own path
+  grabbing = false;
+  dwellCard = lockedCard = null; dwellT = 0;
+  for (const s of sources) {
+    if (s.body) s.body.grab = null;
+    if (s.ch) { s.ch.hand = undefined; if (!s.flipTo) s.ch = null; }
+    if (s.hoverOn) setHover(s, false);
+    if (s.flipActive) { s.flipActive = false; s.flip = s.face = s.flipTo; s.rot = s.rotTo ?? s.rot; }
+    setMotion(s, REST);
+    Object.assign(s, { over: false, snap: 0, hoverAnchor: null, welcome: false, near: false });
+    s.el.classList.remove('turning');
+    if (s.backEl) s.el.classList.toggle('flipped', !!s.flipTo);
+  }
+  for (const b of desk.chips?.bodies ?? []) b.p.grab = null;
+  syncCursor(null);
 }
 
 // Unified desktop WebGPU 3D pointer & click routing through pick3D (chips, 3D card box + lid, 3D sticky note, 3D cards, bare paper).
 addEventListener('pointerdown', (e) => {
-  if (desk.view.phone || !desk.gpu || reduced || e.button !== 0 || turn.on) return;
+  if (desk.view.phone || !desk.gpu || reduced || e.button !== 0 || turn.on || gesture.on) return;
   if (isUiOverlay(e.target as Element | null)) return;
   const pick = pick3D(e.clientX, e.clientY);
   if (!pick) return;
@@ -295,65 +336,58 @@ addEventListener('pointerdown', (e) => {
   if (pick.kind === 'chip') {
     const b = pick.chip, gx = pick.lx - b.c[0], gy = pick.ly - b.c[1];
     let zGrab = Math.max(b.x[2] + 10 * desk.view.k, 18 * desk.view.k);
-    let moved = false, done = false, lt = performance.now();
-    grabbing = true; syncCursor(null);
+    let moved = false, lt = performance.now();
     const move = (m: PointerEvent) => {
-      if (done || (!moved && Math.hypot(m.clientX - e.clientX, m.clientY - e.clientY) < 4)) return;
+      if (!moved && Math.hypot(m.clientX - e.clientX, m.clientY - e.clientY) < 4) return;
       const now = performance.now(), dt = Math.min(0.05, Math.max(1 / 240, (now - lt) / 1000));
       moved = true; lt = now;
       const under = pick3D(m.clientX, m.clientY, b);
       const wantZ = Math.max(under ? under.wz : 0, 0) + 18 * desk.view.k;
-      zGrab = lerp(zGrab, wantZ, 1 - Math.exp(-dt / 0.045));
+      zGrab = lerp(zGrab, wantZ, 1 - Math.exp(-dt / 0.018));
       const [wx, wy] = unproj(b.chip.region, m.clientX, m.clientY, Math.max(b.x[2], zGrab * 0.5));
       (b.p.grab ??= new Float64Array(6)).set([gx, gy, 0, wx, wy, zGrab]);
       desk.redraw = true;
     };
-    const up = (u: Event) => {
-      if (done) return;
-      done = true; grabbing = false; skipNextClick = true;
-      removeEventListener('pointermove', move);
-      removeEventListener('pointerup', up);
-      removeEventListener('pointercancel', up);
-      removeEventListener('blur', up);
+    const end = (up: PointerEvent | null) => {
+      grabbing = false;
+      const cancelled = !up;
       for (const o of sources) if (o.more) o.near = false;
       b.p.grab = null;
       if (!b.frozen && desk.phys) {
         if (moved) {
-          const keep = performance.now() - lt > 80 ? 0.2 : 0.85;
+          const keep = cancelled || performance.now() - lt > 80 ? 0.2 : 0.85;
           b.v[0] = clamp(b.v[0] * keep, -1800, 1800);
           b.v[1] = clamp(b.v[1] * keep, -1800, 1800);
           b.w[2] = clamp(b.w[2] * keep, -14, 14);
-        } else {
+        } else if (!cancelled) {
           b.v[2] += 28;
           b.w[0] += gy * 0.45;
           b.w[1] -= gx * 0.45;
         }
         desk.phys.world.wake(b.p);
       }
-      if (u instanceof PointerEvent) syncCursor(pick3D(u.clientX, u.clientY)); else syncCursor(null);
+      syncCursor(up && pick3D(up.clientX, up.clientY));
       desk.redraw = true;
+      next();
+      return true; // a tap hops the chip: its click drops no new one
     };
-    addEventListener('pointermove', move);
-    addEventListener('pointerup', up);
-    addEventListener('pointercancel', up);
-    addEventListener('blur', up);
+    if (gesture.begin(e, { move, end })) { grabbing = true; syncCursor(null); }
     return;
   }
 
   const s = pick.card;
-  if (s.flying || s.lid || (!s.more && s.kind === 'deck')) return;
+  if (away(s) || s.lid || (!s.more && s.kind === 'deck')) return;
   if (s.more && (s.dropping || (s.wait || 0) > 0 || !s.pile.length)) return;
   const px0 = deskX(e), py0 = deskY(e);
   let active = s, lx = pick.kind === 'card' ? pick.lx : 0, ly = pick.kind === 'card' ? pick.ly : 0;
   let dragYaw = s.body ? Math.atan2(-s.body.R[1], s.body.R[4]) : (s.rot * Math.PI) / 180;
-  let leftBox = !s.more, done = false;
+  let leftBox = !s.more;
   const k = s.k || 1, yh = desk.STRIP * k - s.h / 2, L = paperL(s);
   const canPeel = pick.kind === 'card' && hinged(s) && pick.peel;
   const uy0 = (ly - yh) / k, tipY0 = s.ch ? s.ch.x[2 * s.ch.n] : s.flipTo ? -L : L;
   const press = { cx: e.clientX, cy: e.clientY, ox: s.x - px0, oy: s.y - py0, moved: false, peeling: false };
   let lt = performance.now(), prevEy = tipY0, peelV = 0;
   const move = (m: PointerEvent) => {
-    if (done) return;
     const mx = deskX(m), my = deskY(m), now = performance.now();
     if (!press.moved && Math.hypot(m.clientX - press.cx, m.clientY - press.cy) < (s.more ? 5 : 4)) return;
     if (!press.moved) {
@@ -374,8 +408,8 @@ addEventListener('pointerdown', (e) => {
         } else {
           setHover(s, false); dwellCard = null; dwellT = 0;
           dragYaw = s.body ? Math.atan2(-s.body.R[1], s.body.R[4]) : (s.rot * Math.PI) / 180;
-          Object.assign(s, { dragging: true, falling: false, kb: null, flipActive: false, hoverAnchor: null });
-          s.el.classList.add('dragging');
+          s.flipActive = false;
+          setMotion(s, { k: 'drag', target: null });
           if (s.body && desk.phys) desk.phys.world.wake(s.body);
         }
       }
@@ -391,70 +425,62 @@ addEventListener('pointerdown', (e) => {
       s.ch.rest = false; desk.redraw = true;
       return;
     }
-    active.dragTarget = { cx: m.clientX, cy: m.clientY, lx, ly, yaw: dragYaw };
+    if (active.motion.k === 'drag') active.motion.target = { cx: m.clientX, cy: m.clientY, lx, ly, yaw: dragYaw, vx: clamp(cursorVx, -2800, 2800), vy: clamp(cursorVy, -2800, 2800) };
     if (!active.body) { active.x = mx + press.ox; active.y = my + press.oy; }
     lt = now;
     if (desk.decked(active)) {
       const cx = active.body ? active.body.x[0] : active.x, cy = active.body ? active.body.x[1] : active.y;
-      const r = desk.obb(active, cx, cy), deck = desk.nearDeck(active.region, cx, cy, desk.reach(r, [1, 0]), desk.reach(r, [0, 1]));
+      const r = obb(active, cx, cy), deck = desk.nearDeck(active.region, cx, cy, reach(r, [1, 0]), reach(r, [0, 1]));
       if (!leftBox && (!deck || !desk.overBoxScreen(deck, m.clientX, m.clientY, desk.BOX.keep * desk.view.k))) leftBox = true;
       if (deck) deck.welcome = active.over = leftBox && desk.overBoxScreen(deck, m.clientX, m.clientY, (active.over ? desk.BOX.keep : desk.BOX.enter) * desk.view.k);
     }
   };
-  const up = (u: Event) => {
-    if (done) return;
-    done = true; grabbing = false;
-    removeEventListener('pointermove', move);
-    removeEventListener('pointerup', up);
-    removeEventListener('pointercancel', up);
-    removeEventListener('blur', up);
+  const end = (up: PointerEvent | null) => {
+    grabbing = false;
+    const cancelled = !up;
     if (press.peeling) {
-      skipNextClick = true;
       if (s.ch) {
         s.ch.hand = undefined; s.ch.rest = false;
-        const flick = performance.now() - lt < 90 && Math.abs(peelV) > 220;
+        const flick = !cancelled && performance.now() - lt < 90 && Math.abs(peelV) > 220;
         s.ch.dir = flick ? (peelV < 0 ? 1 : -1) : s.ch.x[2 * s.ch.n] < 0 ? 1 : -1;
         s.ch.push = flick;
         s.flipTo = s.ch.dir > 0 ? 1 : 0;
         s.hit.setAttribute('aria-expanded', String(!!s.flipTo));
       }
-      if (u instanceof PointerEvent) syncCursor(pick3D(u.clientX, u.clientY)); else syncCursor(null);
-      return;
+      syncCursor(up && pick3D(up.clientX, up.clientY));
+      next();
+      return true;
     }
-    if (!press.moved) return;
-    skipNextClick = true;
+    if (!press.moved) return false; // a click: it flips the card or deals from the box
     if (active.body) active.body.grab = null;
-    const deck = desk.dealing && desk.pageDeck(active.region), over = active.over;
+    const deck = !cancelled && desk.dealing && desk.pageDeck(active.region), over = !cancelled && active.over;
     for (const o of sources) if (o.more) o.welcome = o.near = false;
     if (deck && over) {
-      Object.assign(active, { dragging: false, dragTarget: null, over: false }); active.el.classList.remove('dragging');
+      active.over = false; setMotion(active, REST);
       desk.putBack(active, deck);
-      if (u instanceof PointerEvent) syncCursor(pick3D(u.clientX, u.clientY)); else syncCursor(null);
-      return;
+      syncCursor(up && pick3D(up.clientX, up.clientY));
+      next();
+      return true;
     }
     active.over = false;
-    const keep = performance.now() - lt > 80 ? 0 : 0.45;
+    const keep = cancelled || performance.now() - lt > 80 ? 0 : 0.45;
     if (active.body && desk.phys) {
       active.body.v[0] = clamp(active.body.v[0] * keep, -1400, 1400);
       active.body.v[1] = clamp(active.body.v[1] * keep, -1400, 1400);
       active.body.w[2] = 0;
       desk.phys.world.wake(active.body);
     }
-    Object.assign(active, { dragging: false, dragTarget: null, falling: true });
-    active.el.classList.remove('dragging');
+    setMotion(active, active.body ? { k: 'fall' } : REST);
     lockedCard = active; dwellT = 0; setHover(active, false);
-    if (u instanceof PointerEvent) syncCursor(pick3D(u.clientX, u.clientY)); else syncCursor(null);
+    syncCursor(up && pick3D(up.clientX, up.clientY));
     next();
+    return true;
   };
-  addEventListener('pointermove', move);
-  addEventListener('pointerup', up);
-  addEventListener('pointercancel', up);
-  addEventListener('blur', up);
+  gesture.begin(e, { move, end });
 });
 
 addEventListener('click', (e) => {
   if (!desk.gpu || desk.view.phone || e.button !== 0) return;
-  if (skipNextClick) { skipNextClick = false; return; }
   if (turn.on || isUiOverlay(e.target as Element | null)) return;
   const pick = pick3D(e.clientX, e.clientY);
   if (pick?.kind === 'box') {
@@ -464,11 +490,11 @@ addEventListener('click', (e) => {
   }
   if (pick?.kind === 'card') {
     e.preventDefault();
-    if (!pick.card.flying) flip(pick.card);
+    if (!away(pick.card)) flip(pick.card);
     return;
   }
   if (!pick && desk.sim && !desk.flights.on) {
-    const x = deskX(e), y = deskY(e), r = desk.cornerBox(desk.page * desk.view.w);
+    const x = deskX(e), y = deskY(e), r = cornerBox(desk.page * desk.view.w);
     if (r && x >= r.l && x <= r.r && y >= r.t && y <= r.b) return;
     desk.dropChip(x, y);
   }
@@ -478,12 +504,12 @@ function flip(s: Card) {
   if (!s.backEl) return;
   s.flipTo = s.flipTo ? 0 : 1;
   s.hit.setAttribute('aria-expanded', String(!!s.flipTo));
+  if (s.motion.k === 'nudge') setMotion(s, REST);
   lockedCard = s; dwellT = 0; setHover(s, false);
   s.z = ++desk.topZ;
   const gauss = Math.sqrt(-2 * Math.log(1 - Math.random())) * Math.cos(2 * Math.PI * Math.random());
   s.rotFrom = s.rot; s.rotTo = hinged(s) ? s.rot : desk.view.phone ? s.home : clamp(s.home + gauss * ANGLE.jitter, -ANGLE.max, ANGLE.max);
-  if (!desk.gpu || reduced) {
-    if (!desk.gpu && s.flipTo) desk.paintDomBack(s);
+  if (reduced) {
     if (hinged(s)) s.ch = s.flipTo ? paperChain(NOTE.n, paperL(s), 1) : null;
     s.flip = s.face = s.flipTo; s.el.classList.toggle('flipped', !!s.flipTo); placeDom(s);
     if (desk.gpu) drawStill();
@@ -529,22 +555,18 @@ function stepCards(dt: number) {
 
 const ARROWS: Record<string, number[]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
 function nudge(s: Card, [dx, dy]: number[], big: boolean) {
-  const step = (big ? 40 : 8) * desk.view.k, x0 = s.region * desk.view.w, r = desk.obb(s), ex = desk.reach(r, [1, 0]), ey = desk.reach(r, [0, 1]), m = 12 * desk.view.k;
-  const k = s.kb || { tx: s.x, ty: s.y };
-  k.tx = clamp(k.tx + dx * step, Math.min(x0 + ex + m, s.x), Math.max(x0 + desk.view.w - ex - m, s.x));
-  k.ty = clamp(k.ty + dy * step, Math.min(ey + m, s.y), Math.max(desk.view.h - ey - m, s.y));
-  Object.assign(s, { kb: k, keyHeld: true, hoverAnchor: null });
+  const step = (big ? 40 : 8) * desk.view.k, x0 = s.region * desk.view.w, r = obb(s), ex = reach(r, [1, 0]), ey = reach(r, [0, 1]), m = 12 * desk.view.k;
+  const from = s.motion.k === 'nudge' ? s.motion : { tx: s.x, ty: s.y };
+  const tx = clamp(from.tx + dx * step, Math.min(x0 + ex + m, s.x), Math.max(x0 + desk.view.w - ex - m, s.x));
+  const ty = clamp(from.ty + dy * step, Math.min(ey + m, s.y), Math.max(desk.view.h - ey - m, s.y));
+  // Held up while the keys keep coming, lowered 300 ms after the last; reduced motion moves it there at once.
+  if (reduced) Object.assign(s, { x: tx, y: ty });
+  else setMotion(s, { k: 'nudge', tx, ty, until: performance.now() + 300, t: 0 });
   if (s.body && desk.phys) desk.phys.world.wake(s.body);
   const deck = desk.dealing && desk.pageDeck(s.region);
-  if (deck) deck.welcome = s.over = desk.decked(s) && !turn.on && desk.overDeck(deck, k.tx + ex, k.ty, (s.over ? desk.BOX.keep : desk.BOX.enter) * desk.view.k);
+  if (deck) deck.welcome = s.over = desk.decked(s) && !turn.on && desk.overDeck(deck, tx + ex, ty, (s.over ? desk.BOX.keep : desk.BOX.enter) * desk.view.k);
   if (s.z !== desk.topZ) s.z = ++desk.topZ;
-  clearTimeout(s.keyTimer);
-  s.keyTimer = setTimeout(() => {
-    s.keyHeld = false; s.falling = true;
-    if (s.body && desk.phys) desk.phys.world.wake(s.body);
-    if (reduced) { s.kb = null; drawStill(); }
-  }, 300);
-  if (reduced) { Object.assign(s, { x: k.tx, y: k.ty }); placeDom(s); drawStill(); }
+  if (reduced) { placeDom(s); drawStill(); }
 }
 
 // The sticky note peels & falls as an elastica chain riding on its 3D rigid body, rustled by base motion, collisions, and cursor airflow.
@@ -571,12 +593,13 @@ function stepPaper(s: Card, dt: number) {
     s.face = s.flip = s.flipTo = c.x[2 * c.n] < 0 ? 1 : 0; s.hit.setAttribute('aria-expanded', String(!!s.flipTo));
     s.squashV = (s.squashV || 0) + 1.5;
     if (!s.flipTo) s.ch = null;
-    placeDom(s);
   }
-  s.el.classList.toggle('flipped', c.rest && !!s.flipTo);
-  s.el.classList.toggle('turning', !c.rest);
+  const openSheet = !!s.flipTo && !c.push && !c.hand && c.x[2 * c.n] < -0.7 * paperL(s);
+  s.el.classList.toggle('flipped', (c.rest && !!s.flipTo) || openSheet);
+  s.el.classList.toggle('turning', !c.rest && !openSheet);
+  placeDom(s);
   desk.redraw = true;
 }
 
-return { deskX, deskY, unproj, syncHover, stepCards, setHover, pick3D };
+return { deskX, deskY, unproj, syncHover, stepCards, setHover, pick3D, cancelInteractions };
 }
