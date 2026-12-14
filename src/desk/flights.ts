@@ -228,14 +228,23 @@ function pullFromBox(deck: Card) {
   placeDom(s);
   return s;
 }
+// Every draw is an ask that adds to the pending one, so clicks made while the lid opens all deal; serveDraw is the one
+// place an ask turns into flights, as soon as the lid is open enough to pass a card.
 function drawMore(deck: Card, all = false) {
   if (desk.view.phone || turn.on) return;
-  const avail = deck.pile.filter((s) => !s.fly);
-  const take = all ? avail.slice().reverse() : avail.slice(-1);
-  if (!take.length) { deck.squashV = (deck.squashV || 0) + 8; return; }
+  if (!deck.pile.some((s) => !s.fly)) { deck.squashV = (deck.squashV || 0) + 8; return; }
+  const a = deck.drawAsk;
   deck.gatherAsk = false;
-  if (deck.lidT > 0.35) { deck.drawAsk = { all }; return; }
+  deck.drawAsk = { all: all || !!a?.all, n: (a?.n ?? 0) + 1 };
+  serveDraw(deck);
+}
+const LID_PASS = 0.35;
+function serveDraw(deck: Card) {
+  const a = deck.drawAsk;
+  if (!a || deck.lidT > LID_PASS) return;
   deck.drawAsk = null;
+  const avail = deck.pile.filter((s) => !s.fly), take = (a.all ? avail : avail.slice(-a.n)).reverse();
+  if (!take.length) return;
   take.forEach((s, i) => {
     const [x, y, r] = !s.overflow && s.slot ? homeOf(s) : freeSlot(s);
     if (!s.slot || s.overflow) s.slot = { x: ((x - s.region * desk.view.w) / desk.view.w) * REF_W, y: (y / desk.view.h) * REF_H, w: s.baseW, r };
@@ -309,6 +318,6 @@ function freeSlot(s: Card) {
   return [best[1], best[2], r];
 }
 return { pageDeck, decked, endFlights, sendHome, homeOf, pileUp, freeSlot, mouthPose, flights, drawFrom, gather, atHome,
-  deckClick, pullFromBox, putBack, overDeck, easeOutQuart, pilePose, DRAW, boxGather, drawMore,
+  deckClick, pullFromBox, putBack, overDeck, easeOutQuart, pilePose, DRAW, boxGather, drawMore, serveDraw,
   stepFlights, INTRO_DELAY };
 }

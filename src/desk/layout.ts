@@ -59,7 +59,7 @@ export interface Card {
   // a card box
   spot: number; spotY?: number; wait?: number; dropping?: boolean; dealOnTouch?: boolean; peekT?: number;
   pile: Card[]; lidT: number; lidPrev?: number; dirty: boolean; bx: Tween; room: { pw: number; ph: number };
-  body?: PBody | null; flaps?: PBody[] | null; noteSplit?: boolean; tally?: Tally; outFor: number; gatherAsk: boolean; drawAsk: { all: boolean } | null;
+  body?: PBody | null; flaps?: PBody[] | null; noteSplit?: boolean; tally?: Tally; outFor: number; gatherAsk: boolean; drawAsk: { all: boolean; n: number } | null;
   welcome?: boolean; near?: boolean;
 }
 

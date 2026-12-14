@@ -206,6 +206,28 @@ console.log('[1/2] Checking 3D physics, deforming sheet, and chip invariants...'
 }
 
 // ---------- 2. Headless Chromium WebGPU E2E suite ----------
+// The desk is settled when no card flies and no box has a drop, a deal, or a click still queued behind its lid.
+// Every wait for deals, gathers and resizes goes through this, since flights.on alone is false while a click is queued.
+const deskSettled = () => !window.__j.flights.on
+  && !window.__j.sources.some((s) => s.more && (s.dropping || (s.wait || 0) > 0 || s.drawAsk || s.gatherAsk));
+const waitSettled = (pg, timeout, extra = () => true) => pg.waitForFunction(`(${deskSettled})() && (${extra})()`, null, { timeout })
+  .catch(async (e) => {
+    const state = await pg.evaluate(() => ({
+      flying: window.__j.flights.on, view: window.__j.view().w, turn: window.__j.turn().on,
+      boxes: window.__j.sources.filter((s) => s.more).map((s) => ({ region: s.region, dropping: s.dropping, wait: s.wait, drawAsk: s.drawAsk,
+        gatherAsk: s.gatherAsk, lidT: +(s.lidT || 0).toFixed(2), bx: s.bx && { at: +s.bx.at.toFixed(1), t: +s.bx.t.toFixed(2) }, pile: s.pile.length })),
+    }));
+    throw new Error(`desk never settled (${extra}): ${JSON.stringify(state)}`, { cause: e });
+  });
+
+// Waits for pred(arg) within `seconds` of the desk's own clock. A frame carries at most 0.05 s of it, so under load it runs
+// slower than the wall and a wall-clock budget fails on a slow machine; the hard wall cap only catches a frozen page.
+const waitDesk = async (pg, pred, seconds, arg = null) => {
+  const t0 = await pg.evaluate(() => window.__j.stats().t), call = `(${pred})(${JSON.stringify(arg)})`;
+  await pg.waitForFunction(`${call} || window.__j.stats().t - ${t0} > ${seconds}`, null, { timeout: 120000 });
+  if (!(await pg.evaluate(call))) throw new Error(`not within ${seconds} s of desk time: ${pred}`);
+};
+
 async function resolvePlaywright() {
   const candidates = [
     process.env.PLAYWRIGHT_PATH,
@@ -281,8 +303,13 @@ try {
 
   await page.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => window.__j && window.__j.sources?.some((s) => s.fly?.launched), null, { timeout: 15000 });
-  await page.waitForFunction(() => !window.__j.flights.on, null, { timeout: 20000 });
+  await waitSettled(page, 20000);
   await page.waitForTimeout(500);
+  // An idle desk costs nothing: every card body falls asleep (about 1.2 s once dealt). A body that stays awake also keeps
+  // awake all it touches, which once held a Post-it's paper open for good.
+  const awake = () => window.__j.sources.filter((s) => s.body && !s.body.sleep && !s.body.held).map((s) => s.key);
+  const idleAwake = await page.waitForFunction(`(${awake})().length === 0`, null, { timeout: 6000 }).then(() => [], () => page.evaluate(awake));
+  check(idleAwake.length === 0, `card bodies never sleep on an idle desk: ${idleAwake.join(', ')}`);
 
   async function verifyHoverVideo(key, label, checkContain = false) {
     const pos = await page.evaluate((k) => {
@@ -339,7 +366,7 @@ try {
       return { x: r.left + r.width * 0.4, y: r.top + r.height * 0.5 };
     });
     await page.mouse.click(bx.x, bx.y);
-    await page.waitForFunction(() => !window.__j.flights.on, null, { timeout: 10000 });
+    await waitSettled(page, 10000);
     await page.waitForTimeout(350);
   }
   const sep = await page.evaluate(() => {
@@ -400,7 +427,7 @@ try {
     return { x: r.left + r.width * 0.45, y: r.top + r.height * 0.5 };
   });
   await page.mouse.click(boxCenter.x, boxCenter.y);
-  await page.waitForFunction(() => !window.__j.flights.on && window.__j.sources.find((s) => s.more && s.region === 0).pile.length >= 7, null, { timeout: 12000 });
+  await waitSettled(page, 12000, () => window.__j.sources.find((s) => s.more && s.region === 0).pile.length >= 7);
   const gatherCheck = await page.evaluate(() => {
     const d = window.__j.sources.find((s) => s.more && s.region === 0);
     const finite = window.__j.sources.every((s) => Number.isFinite(s.squash) && Number.isFinite(s.squashV) && Number.isFinite(s.x) && Number.isFinite(s.y));
@@ -413,7 +440,7 @@ try {
 
   // Redeal featured cards and run crossfade pixel oracle
   await page.evaluate(() => window.__j.drawFrom(0, { delay: 0, hold: false }));
-  await page.waitForFunction(() => !window.__j.flights.on, null, { timeout: 12000 });
+  await waitSettled(page, 12000);
   const backsFit = await page.evaluate(() => window.__j.backsFit());
   check(backsFit.every((row) => row[3] === true), `backsFit failed: ${JSON.stringify(backsFit.filter((r) => !r[3]))}`);
   const fadeProbe = await page.evaluate(() => window.__j.probeFade('catapult', 4));
@@ -484,7 +511,7 @@ try {
   const e5Turn = await page.evaluate(() => window.__e5Turn);
   check(e5Turn.boxHits === 0, `3D turning paper intersected card box on ${e5Turn.boxHits} quad-frames`);
   check(e5Turn.heldBlankAtStart === true, `incoming page was not held blank at start of turn: ${JSON.stringify(e5Turn)}`);
-  await page.waitForFunction(() => !window.__j.flights.on, null, { timeout: 20000 });
+  await waitSettled(page, 20000);
   await page.waitForTimeout(400);
 
   for (const k of ['vp2', 'pdfr']) {
@@ -501,7 +528,7 @@ try {
   await page.mouse.click(doorBack.x, doorBack.y);
   await page.waitForTimeout(140);
   await page.setViewportSize({ width: 1360, height: 860 });
-  await page.waitForFunction(() => window.__j.view().w === 1360 && !window.__j.turn().on && !window.__j.flights.on, null, { timeout: 12000 });
+  await waitSettled(page, 12000, () => window.__j.view().w === 1360 && !window.__j.turn().on);
   await page.waitForTimeout(350);
   const afterMidTurnResize = await page.evaluate(() => ({
     onDeskFeatured: window.__j.sources.filter((s) => s.region === 0 && s.featured && !s.deck).length,
@@ -519,10 +546,10 @@ try {
   });
   if (notePt) {
     await page.mouse.click(notePt.x, notePt.y);
-    await page.waitForFunction((k) => {
+    await waitDesk(page, (k) => {
       const s = window.__j.sources.find((x) => x.key === k);
       return s.flipTo === 1 && s.ch?.rest && s.el.classList.contains('flipped');
-    }, notePt.key, { timeout: 6000 });
+    }, 6, notePt.key);
     const noteLinksOk = await page.evaluate((k) => {
       const s = window.__j.sources.find((x) => x.key === k);
       const links = [...s.el.querySelectorAll('.back a')];
@@ -595,7 +622,7 @@ try {
   await pPhonePub.goto(`${baseUrl}/publications`, { waitUntil: 'domcontentloaded' });
   await pPhonePub.waitForFunction(() => window.__j?.view()?.phone === true && document.querySelector('#desk.ready') && (!navigator.gpu || window.__j?.sim()?.W > 0), null, { timeout: 12000 });
   await pPhonePub.setViewportSize({ width: 1440, height: 900 });
-  await pPhonePub.waitForFunction(() => window.__j?.view()?.phone === false && !window.__j.flights.on && !window.__j.sources.some((s) => s.more && (s.dropping || (s.wait || 0) > 0)), null, { timeout: 12000 });
+  await waitSettled(pPhonePub, 12000, () => window.__j?.view()?.phone === false);
   await pPhonePub.waitForTimeout(400);
   const pubAfterWiden = await pPhonePub.evaluate(() => ({
     simPage: window.__j.sim()?.page,
@@ -646,13 +673,14 @@ try {
       }
       return { x: n.x, y: n.y, flipTo: n.flipTo };
     });
-    await page.waitForTimeout(160);
+    // The teleport wakes the note; the open starts from its body at rest (asleep in about 1 s), as a real click would.
+    await waitDesk(page, () => window.__j.sources.find((s) => s.key === 'note').body?.sleep, 6);
     if (!notePos.flipTo) {
       await page.mouse.click(notePos.x, notePos.y);
-      await page.waitForFunction(() => {
+      await waitDesk(page, () => {
         const n = window.__j.sources.find((s) => s.key === 'note');
         return n.el.classList.contains('flipped') && (!n.ch || n.ch.rest);
-      }, null, { timeout: 6000 });
+      }, 6);
     }
     await page.waitForTimeout(60);
     const noteDrift = await page.evaluate(() => {

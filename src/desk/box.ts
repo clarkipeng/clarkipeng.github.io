@@ -13,7 +13,7 @@ export interface Phys { world: World; sheet: Sheet; rem: number }
 export function mountBox() {
 const desk = currentDesk();
 const { sources, easeOutQuart, pageDeck, T, rollR, door, turn, BOX_T, hull, placeDom, pilePose,
-  overDeck, cam, flights, DRAW, boxGather, drawMore, measure, font, reduced, hinged, pileUp } = desk;
+  overDeck, cam, flights, DRAW, boxGather, serveDraw, measure, font, reduced, hinged, pileUp } = desk;
 
 const DECK_SHOW = 0.5, THROW = { fadeZ: 180, eat: 1.6, limit: 5.5 }, LID_WAIT = 0.3;
 const lidOf = (d: Card) => (d.more ? sources.find((s) => s.lid && s.region === d.region) : undefined);
@@ -190,9 +190,11 @@ function stepDeskPlane(s: Card, b: Body, world: World, h: number, k: number) {
   const sp = Math.hypot(pvx, pvy);
   if (sp < 3 * k) return;
   world.wake(b);
-  const cap = Math.min(sp, 640 * k) / sp, gain = 1 - Math.exp(-22 * h);
-  b.v[0] += (pvx * cap - b.v[0]) * gain;
-  b.v[1] += (pvy * cap - b.v[1]) * gain;
+  // The desk's friction takes up to friction * g * h off a resting card's speed each step; give that back along the
+  // pull, or a pull of a few px never breaks the card loose and only keeps it (and all it touches) awake.
+  const cap = Math.min(sp, 640 * k) / sp, gain = 1 - Math.exp(-22 * h), fr = (b.friction * world.g * h) / sp;
+  b.v[0] += (pvx * cap - b.v[0]) * gain + pvx * fr;
+  b.v[1] += (pvy * cap - b.v[1]) * gain + pvy * fr;
 }
 
 function commitAtD(region: number, a: number) {
@@ -889,7 +891,7 @@ function stepBox(d: Card, dt: number) {
   d.lidT = d.dropping && d.outFor <= 0 ? 1 : clamp(d.lidT + (open ? -dt : dt) / T.lidS);
   if (Math.abs(d.lidT - prevLid) > 1e-4) { d.dirty = true; desk.redraw = true; }
   if (d.gatherAsk && b.t >= 1 && d.lidT === 0) { d.gatherAsk = false; d.drawAsk = null; boxGather(d); }
-  else if (d.drawAsk && d.lidT === 0) { const all = d.drawAsk.all; d.drawAsk = null; drawMore(d, all); }
+  else serveDraw(d);
 }
 const arriving = (d: Card) => !!d.dropping || (d.wait || 0) > 0;
 

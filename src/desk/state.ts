@@ -90,7 +90,7 @@ interface Parts {
   gather: FlightsPart['gather']; atHome: FlightsPart['atHome']; deckClick: FlightsPart['deckClick']; pullFromBox: FlightsPart['pullFromBox'];
   putBack: FlightsPart['putBack']; overDeck: FlightsPart['overDeck'];
   easeOutQuart: FlightsPart['easeOutQuart']; pilePose: FlightsPart['pilePose'];
-  DRAW: FlightsPart['DRAW']; boxGather: FlightsPart['boxGather']; drawMore: FlightsPart['drawMore'];
+  DRAW: FlightsPart['DRAW']; boxGather: FlightsPart['boxGather']; drawMore: FlightsPart['drawMore']; serveDraw: FlightsPart['serveDraw'];
   stepFlights: FlightsPart['stepFlights']; INTRO_DELAY: FlightsPart['INTRO_DELAY'];
   // box.ts
   placeDecks: BoxPart['placeDecks']; releaseBody: BoxPart['releaseBody']; unpinPage: BoxPart['unpinPage']; arriveDeck: BoxPart['arriveDeck']; nearDeck: BoxPart['nearDeck'];
