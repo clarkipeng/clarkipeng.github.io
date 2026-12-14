@@ -1,7 +1,6 @@
 import { currentDesk } from './state.ts';
 import { clamp, smooth, lerp, EASES, CORNER } from './tunables.ts';
 import type { Card } from './layout.ts';
-import type { Sim } from './gpu.ts';
 
 type Turn = { on: boolean; mode: string; t: number; dur: number; d0: number; d1: number; d: number; start: number; target: number; a: number; from: number; to: number;
   committed?: boolean; arrived?: boolean; vd?: number; links?: { left: number; top: number; width: number; height: number } };
@@ -44,12 +43,17 @@ function drawStill() {
   desk.encodeRender(enc, desk.gpu!.ctx.getCurrentTexture().createView({ format: desk.gpu!.srgbFmt }));
   desk.gpu!.device.queue.submit([enc.finish()]);
 }
-// Clear a page's ink and hold its agents, each for the nearest card about to land (cards with rel < 0): one full sim step.
-function holdPage(sm: Sim) {
-  desk.writeUniforms(desk.gpu!, sm, true);
-  const enc = desk.gpu!.device.createCommandEncoder();
-  desk.encodeStep(enc, 'gead', null, sm, sm.n);
-  desk.gpu!.device.queue.submit([enc.finish()]);
+// Clear a page's ink and hold its agents, each for the nearest of its cards (rel < 0 until it lands at home): one full sim step.
+// A page is held as it is left, while no one sees it, so it waits clean for its cards and a turn into it never shows old ink vanish.
+function holdPage(region: number) {
+  const sm = desk.sims[region];
+  for (const s of sources) if (s.region === region && s.featured) s.rel = -1;
+  desk.atHome(region, () => {
+    desk.writeUniforms(desk.gpu!, sm, true);
+    const enc = desk.gpu!.device.createCommandEncoder();
+    desk.encodeStep(enc, 'gead', null, sm, sm.n);
+    desk.gpu!.device.queue.submit([enc.finish()]);
+  });
   sm.t = Math.max(sm.t, 4.5); sm.warm = 0; // nothing to fade in or catch up: the ink shows from its first deposit
 }
 
@@ -100,8 +104,6 @@ function startTurn(to: number, mode: string) {
   const from = desk.page, dTo = desk.pageDeck(to);
   desk.pileUp(to, true);
   if (dTo) { desk.resetBox(dTo); dTo.gone = true; }
-  for (const s of sources) if (s.region === to && s.featured) s.rel = -1;
-  desk.atHome(to, () => holdPage(desk.sims[to]));
   Object.assign(turn, { on: true, mode, from, to, t: 0, dur: T.turnS, d0: door.d, d: door.d, start: door.d, target: door.d, a: door.a, d1: farD(door.a), committed: false, arrived: false, vd: 0 });
   show(to);
   const r = linksEl.getBoundingClientRect();
@@ -151,6 +153,7 @@ function stepTurn(dt: number) {
   desk.pileUp(turn.from);
   const dFrom = desk.pageDeck(turn.from);
   if (dFrom) { desk.resetBox(dFrom); dFrom.gone = true; }
+  holdPage(turn.from);
   if (!turn.arrived) desk.arriveDeck(turn.to, 0, true, true);
   next();
 }

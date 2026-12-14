@@ -41,7 +41,7 @@ function drawFrom(region: number, { delay = 0, hold = true }: { delay?: number; 
   pileUp(region, true);
   const cards = deck.pile.filter((s) => s.featured).reverse();
   if (!cards.length) { next(); return; }
-  if (hold) { for (const s of cards) s.rel = -1; atHome(region, () => holdPage(desk.sim!)); }
+  if (hold) holdPage(region);
   const t0 = now() + delay;
   cards.forEach((s, k) => { deal(s, deck, t0 + DRAW.fan + k * T.drawStagger, homeOf(s)); });
   deck.z = ++desk.topZ;

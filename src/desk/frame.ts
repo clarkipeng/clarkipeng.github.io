@@ -511,8 +511,11 @@ function resizeSims() {
   desk.sims.forEach(destroySim);
   desk.sims = (desk.view.phone ? [0] : [0, 1]).map((pg) => Object.assign(createSim(desk.gpu!, pg), { t: 4.5, warm: WARM_STEPS, warmN: pg === desk.page ? 25 : 1 }));
   desk.sim = desk.sims[desk.page];
+  holdHidden();
   desk.redraw = true;
 }
+// A page out of sight waits held (see holdPage), from the moment its sim exists; a reduced-motion desk deals nothing and warms its pages instead.
+const holdHidden = () => { if (!reduced) for (const sm of desk.sims) if (sm !== desk.sim) desk.holdPage(sm.page); };
 
 let last = 0, acc = 0, rafId = 0; desk.running = true;
 const scheduleFrame = () => {
@@ -737,6 +740,7 @@ async function rebuild(first: boolean) {
     gp.setPipeline(desk.gpu.grainPipe);
     gp.draw(3); gp.end(); desk.gpu.device.queue.submit([ge.finish()]);
   }
+  holdHidden();
   if (!first || reduced) { clock.t = 4.5; desk.sim.t = 4.5; }
   if (reduced) for (const sm of desk.sims) if (sm !== desk.sim) sm.warm = WARM_STEPS;
 }

@@ -63,10 +63,7 @@ function arriveDeck(region: number, delay = 0, deal = false, hold = false) {
   const d = pageDeck(region);
   if (!d || desk.view.phone || !desk.dealing) return;
   if (deal) pileUp(region, true);
-  if (deal && hold) {
-    for (const s of sources) if (s.region === region && s.featured) s.rel = -1;
-    desk.atHome(region, () => desk.holdPage(desk.sims[region]));
-  }
+  if (deal && hold) desk.holdPage(region);
   releaseBody(d);
   resetBox(d);
   const off = d.w + 40 * desk.view.k;
