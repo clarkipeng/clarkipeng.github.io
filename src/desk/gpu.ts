@@ -8,8 +8,7 @@ export type Gpu = NonNullable<Awaited<ReturnType<Desk['initGpu']>>>;
 export type Shared = ReturnType<Desk['createShared']> & { label?: { hw: number; hh: number }; labelUV?: number[][]; atlas?: GPUTexture; objBG?: GPUBindGroup; objEntries?: GPUBindGroupEntry[]; bgAtlas?: GPUTexture; lightBG?: GPUBindGroup; postBG?: GPUBindGroup; vidTrcCalibrated?: boolean; vidTrcFix?: number };
 export type Sim = ReturnType<Desk['createSim']> & { pageBG?: GPUBindGroup[]; bgAtlas?: GPUTexture; gapDirty?: number; prevChips?: number; prevCards?: number };
 
-type Quality = { tier: { name: string; cap: number }; level: number; shown: number; depMul: number; gpuMs: number; samples: number[];
-  cool: number; calm: number; nextCheck: number; checkUntil: number; vsync?: number };
+type Quality = { tier: { name: string; cap: number } };
 
 export const FORCE_BYTES = NCH * 17 * 16;
 
@@ -18,7 +17,7 @@ const desk = currentDesk();
 const { reduced, T, canvas, AGENT_WGSL, nameEl, cam, taglineEl, linksEl, regionLabel, absorbance, STYLE } = desk;
 desk.gpu = null; desk.sim = null; desk.adminSync = null;
 desk.dealing = !reduced;
-const Q: Quality = { tier: { name: 'high', cap: 1 }, level: 1, shown: 1, depMul: 1, gpuMs: 0, samples: [], cool: 0, calm: 0, nextCheck: 0, checkUntil: 2.5 };
+const Q: Quality = { tier: { name: 'high', cap: 1 } };
 
 function deviceTier() {
   const cores = navigator.hardwareConcurrency || 4, mem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory || 4;
@@ -35,14 +34,10 @@ async function initGpu() {
   try {
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
     if (!adapter || adapter.info?.isFallbackAdapter || (adapter as GPUAdapter & { isFallbackAdapter?: boolean }).isFallbackAdapter) return null;
-    const hasTs = adapter.features.has('timestamp-query');
     const device = await adapter.requestDevice({
-      requiredFeatures: hasTs ? ['timestamp-query'] : [],
       requiredLimits: { maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize, maxBufferSize: adapter.limits.maxBufferSize },
     });
     Q.tier = deviceTier();
-    const ts = hasTs ? { set: device.createQuerySet({ type: 'timestamp', count: 2 }), resolve: device.createBuffer({ size: 16, usage: 0x0200 | 0x0004 }),
-      read: device.createBuffer({ size: 16, usage: 0x0001 | 0x0008 }), busy: false } : null;
     const ctx = canvas.getContext('webgpu')!;
     const format = navigator.gpu.getPreferredCanvasFormat();
     const srgbFmt = `${format}-srgb` as GPUTextureFormat;
@@ -146,7 +141,7 @@ async function initGpu() {
       }
     });
     return {
-      device, ctx, format, srgbFmt, uniform, postUniform, sampler, wrapSampler, ts, chipR, pageBGL, objBGL, vidBGL, lightBGL, postBGL,
+      device, ctx, format, srgbFmt, uniform, postUniform, sampler, wrapSampler, chipR, pageBGL, objBGL, vidBGL, lightBGL, postBGL,
       gapPipe, ePipe, agentPipe, diffusePipe, forcePipe, grainPipe, lightPipe, postPipe,
       pageOpaquePipe, pageFringePipe,
       objOpaquePipe, objFringePipe, objShadowPipe,

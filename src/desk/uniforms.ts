@@ -19,7 +19,7 @@ export type BoxQuadVisitor = (
 export function mountUniforms() {
 const desk = currentDesk();
 const { absorbance, hinged, T, STRIP, noteProfile, noteMesh, eaten,
-  capped, STYLE, cam, sources, boxDims, eyeOf, coverRect, Q, cursor,
+  capped, STYLE, cam, sources, boxDims, eyeOf, coverRect, cursor,
   turn, DOOR } = desk;
 
 const G_HEAD = 22, VU_OFF = (G_HEAD + MAX / 4) * 4, CARD0 = G_HEAD + MAX / 4 + 1, CARD_VEC4 = 14;
@@ -361,8 +361,8 @@ function writeUniforms(g: Gpu, sm: Sim = desk.sim!, hold = false, stepping = fal
 
   const stInk = cachedAbs(st.ink), stBg = cachedBgLin(st.bg);
   const sh = desk.shared!, lbl = sh.label!, la = sh.labelUV![desk.page], lt = sh.labelUV![turn.from];
-  const nAct = countOverride ?? (hold ? s.n : desk.activeAgents(s));
-  const depMul = hold ? Q.depMul : Math.max(1, s.ref / Math.max(1, nAct));
+  const nAct = countOverride ?? s.n;
+  const depMul = Math.max(1, s.ref / Math.max(1, nAct));
   U[0] = s.W; U[1] = s.H; U[2] = nAct; U[3] = d;
   U[4] = (T.speed / 60) * d; U[5] = T.deposit * depMul; U[6] = T.decay; U[7] = T.diffuse;
   U[8] = T.sd * d; U[9] = T.sa; U[10] = T.turn; U[11] = simCardsBuf.length;

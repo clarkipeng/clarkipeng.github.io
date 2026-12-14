@@ -118,7 +118,7 @@ interface Parts {
   VU_OFF: UniformsPart['VU_OFF'];
   // frame.ts
   encodeStep: FramePart['encodeStep']; encodeRender: FramePart['encodeRender'];
-  chips: FramePart['chips']; chipHit: FramePart['chipHit']; stats: FramePart['stats']; activeAgents: FramePart['activeAgents'];
+  chips: FramePart['chips']; chipHit: FramePart['chipHit']; stats: FramePart['stats'];
   chipUniforms: FramePart['chipUniforms']; reseed: FramePart['reseed']; recoverGpu: FramePart['recoverGpu']; bootLog: FramePart['bootLog'];
   bench: FramePart['bench']; dropChip: FramePart['dropChip']; setDayPhase: FramePart['setDayPhase']; main: FramePart['main']; time: FramePart['time'];
 }

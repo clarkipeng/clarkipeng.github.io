@@ -222,8 +222,8 @@ export function mountAdmin(desk: Desk) {
     if (el.hidden) return;
     const iv = [...stats.intervals].slice(-60).sort((a, b) => a - b), med = iv[iv.length >> 1] || 0;
     fps.textContent = med ? `${(1000 / med).toFixed(0)} fps` : '';
-    perf.textContent = `frame ${med.toFixed(1)} ms${Q.gpuMs ? ` · GPU ${Q.gpuMs.toFixed(1)} ms` : ''}` +
-      (desk.sim ? `\n${Q.tier.name} tier · ${(desk.activeAgents(desk.sim) / 1000).toFixed(0)}k agents · sim ${desk.sim.W}×${desk.sim.H}` : '\nno WebGPU');
+    perf.textContent = `frame ${med.toFixed(1)} ms` +
+      (desk.sim ? `\n${Q.tier.name} tier · ${(desk.sim.n / 1000).toFixed(0)}k agents · sim ${desk.sim.W}×${desk.sim.H}` : '\nno WebGPU');
   }, 500);
   desk.signal.addEventListener('abort', () => { clearInterval(tick); el.remove(); void coll?.then((stop) => stop()); desk.adminSync = null; });
   document.body.append(el);

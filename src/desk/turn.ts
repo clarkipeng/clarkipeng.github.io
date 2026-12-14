@@ -51,7 +51,7 @@ function holdPage(region: number) {
   desk.atHome(region, () => {
     desk.writeUniforms(desk.gpu!, sm, true);
     const enc = desk.gpu!.device.createCommandEncoder();
-    desk.encodeStep(enc, 'gead', null, sm, sm.n);
+    desk.encodeStep(enc, 'gead', sm);
     desk.gpu!.device.queue.submit([enc.finish()]);
   });
   sm.t = Math.max(sm.t, 4.5); sm.warm = 0; // nothing to fade in or catch up: the ink shows from its first deposit

@@ -10,7 +10,7 @@ import { NS_PAGE } from './uniforms.ts';
 export function mountFrame() {
 const desk = currentDesk();
 const { T, throwWorld, outside, U, G_AT, CHIP_OFF, CHIP_VEC4, turn, sources, clock, reduced, drawStill, addEventListener,
-  flights, deskX, deskY, Q, eyeOf, writeUniforms,
+  flights, deskX, deskY, eyeOf, writeUniforms,
   createSim, WARM_STEPS, stepDecks, stepFlights, syncInert, syncHover, stepCards, stepTurn, stepThrows,
   stepDoor, stepMedia, cursor, clipLinks, linksEl, placeDom, body, layout, createShared, buildAtlas,
   regionFromUrl, clipLists, regionLabel, initGpu, door, restD, pileUp,
@@ -129,16 +129,15 @@ addEventListener('click', (e) => {
   if ((e.target as Partial<Element>).closest?.('.src, .door, a, button, input, select, label, textarea, .adm, .links')) return;
   dropChip(deskX(e), deskY(e));
 });
-const activeAgents = (sm: Sim) => Math.min(sm.n, Math.max(Math.min(2000, sm.n), Math.round(sm.n * Q.shown)));
 
 // ---------- frame ----------
 
 type ForceMeta = { page: number; chips: { id: number; cx: number; cy: number; h: number }[] } | null;
 const forceMeta: [ForceMeta, ForceMeta] = [null, null];
 
-function encodeStep(enc: GPUCommandEncoder, only = 'gead', ts: Gpu['ts'] = null, sm: Sim = desk.sim!, count = activeAgents(sm), wantForce = false) {
+function encodeStep(enc: GPUCommandEncoder, only = 'gead', sm: Sim = desk.sim!, count = sm.n, wantForce = false) {
   const s = sm, p = s.parity, g = desk.gpu!;
-  const pass = enc.beginComputePass(ts ? { timestampWrites: { querySet: g.ts!.set, beginningOfPassWriteIndex: 0 } } : undefined);
+  const pass = enc.beginComputePass();
   const runGap = only === 'g' || (only.includes('g') && (s.gapDirty ?? 3) > 0);
   if (runGap) { pass.setPipeline(g.gapPipe); pass.setBindGroup(0, s.gapBG[p]); pass.dispatchWorkgroups(Math.ceil(s.W / 16), Math.ceil(s.H / 16)); }
   if (only.includes('e')) { pass.setPipeline(g.ePipe); pass.setBindGroup(0, s.eBG[p]); pass.dispatchWorkgroups(Math.ceil(s.EW / 8), Math.ceil(s.EH / 8)); }
@@ -363,7 +362,7 @@ const vidEntries: GPUBindGroupEntry[] = [
   { binding: 6, resource: null as unknown as GPUBindingResource },
 ];
 
-function encodeRender(enc: GPUCommandEncoder, target: GPUTextureView, ts: Gpu['ts'] = null, s: Sim = desk.sim!) {
+function encodeRender(enc: GPUCommandEncoder, target: GPUTextureView, s: Sim = desk.sim!) {
   const g = desk.gpu!, sh = desk.shared!, ph = dayPhase(), usePost = ph >= 0 && !desk.probing;
   syncLinksTone(ph);
   if (!sh.objBG || sh.bgAtlas !== sh.atlas) {
@@ -401,7 +400,6 @@ function encodeRender(enc: GPUCommandEncoder, target: GPUTextureView, ts: Gpu['t
       { view: sh.matView, loadOp: 'clear', storeOp: usePost ? 'store' : 'discard', clearValue: [0.5, 0.5, 0, 0] },
     ],
     depthStencilAttachment: { view: sh.depthView, depthClearValue: 1.0, depthLoadOp: 'clear', depthStoreOp: usePost ? 'store' : 'discard' },
-    ...(!usePost && ts ? { timestampWrites: { querySet: g.ts!.set, endOfPassWriteIndex: 1 } } : {}),
   });
   const drawObjs = (pipe: GPURenderPipeline, bg: GPUBindGroup, base: number, cardVerts: number, phase: 'opaque' | 'shadow' | 'fringe') => {
     pass.setPipeline(pipe); pass.setBindGroup(0, bg);
@@ -463,47 +461,11 @@ function encodeRender(enc: GPUCommandEncoder, target: GPUTextureView, ts: Gpu['t
 
     const postPass = enc.beginRenderPass({
       colorAttachments: [{ view: target, loadOp: 'clear', storeOp: 'store', clearValue: [0.95, 0.94, 0.91, 1] }],
-      ...(ts ? { timestampWrites: { querySet: g.ts!.set, endOfPassWriteIndex: 1 } } : {}),
     });
     postPass.setPipeline(g.postPipe);
     postPass.setBindGroup(0, sh.postBG);
     postPass.draw(3);
     postPass.end();
-  }
-  if (ts) { enc.resolveQuerySet(g.ts!.set, 0, 2, g.ts!.resolve, 0); enc.copyBufferToBuffer(g.ts!.resolve, 0, g.ts!.read, 0, 16); }
-}
-
-// Runtime check: measure each frame's GPU work (timestamps, else the frame interval) in the first seconds and for a
-// second now and then. Over budget: run 30% fewer agents (down to 35%) and cool down; well under budget for a while: step
-// back up. The sim steps at 60 Hz whatever the display's rate, so the budget is a share of that step, not of the frame.
-// The sim's resolution never changes at runtime: new sims start from bare paper, a wipe in plain view.
-const BUDGET_MS = 12, CALM_MS = 5;
-function qualityCheck(dt: number) {
-  Q.shown += (Q.level - Q.shown) * Math.min(1, dt * 3);
-  Q.depMul = Math.max(1, desk.sim!.ref / activeAgents(desk.sim!));
-  if (turn.on) return;
-  const t = clock.t;
-  let minIv = 16.7;
-  for (let i = 0; i < stats.intervals.length; i++) {
-    const iv = stats.intervals[i];
-    if (iv > 4 && iv < minIv) minIv = iv;
-  }
-  Q.vsync = Math.max(4, minIv);
-  if (t > Q.nextCheck && t > Q.checkUntil) { Q.checkUntil = t + 1.5; Q.nextCheck = t + 15; }
-  if (t > Q.checkUntil || Q.samples.length < 20) return;
-  const sorted = [...Q.samples].sort((a, b) => a - b), med = sorted[sorted.length >> 1];
-  Q.samples.length = 0;
-  Q.gpuMs = med;
-  if (t < Q.cool) return;
-  const over = desk.gpu!.ts ? med > BUDGET_MS : med > 1.3 * Q.vsync;
-  const calm = desk.gpu!.ts ? med < CALM_MS : med < 1.05 * Q.vsync;
-  if (over) {
-    Q.calm = 0; Q.cool = t + 2; Q.checkUntil = t + 2;
-    Q.level = Math.max(0.35, Q.level * 0.7);
-    if (dbg.mlog) console.log('[quality] down: level', Q.level.toFixed(2), 'median', med.toFixed(1));
-  } else if (calm && Q.level < 1 && ++Q.calm >= 3) {
-    Q.calm = 0; Q.cool = t + 4; Q.level = Math.min(1, Q.level / 0.7);
-    if (dbg.mlog) console.log('[quality] up: level', Q.level.toFixed(2));
   }
 }
 
@@ -549,11 +511,10 @@ function mapForceSlot(fSlot: number) {
   }).catch(() => { sh.forceBusy[fSlot] = false; });
 }
 
-function stepSim(sm: Sim, ts: Gpu['ts'], wantForce: boolean, countOverride?: number) {
-  const nAct = countOverride ?? activeAgents(sm);
+function stepSim(sm: Sim, wantForce: boolean, nAct = sm.n) {
   writeUniforms(desk.gpu!, sm, false, true, nAct);
   const enc = desk.gpu!.device.createCommandEncoder();
-  const fSlot = encodeStep(enc, 'gead', ts, sm, nAct, wantForce);
+  const fSlot = encodeStep(enc, 'gead', sm, nAct, wantForce);
   desk.gpu!.device.queue.submit([enc.finish()]);
   mapForceSlot(fSlot);
 }
@@ -607,9 +568,6 @@ function frame(now: number) {
   acc += dt;
   let steps = 0;
   if (window.__j?.freeze) acc = 0;
-  const measure = clock.t <= Q.checkUntil;
-  const ts = measure && desk.gpu!.ts && !desk.gpu!.ts.busy ? desk.gpu!.ts : null;
-  if (measure && !desk.gpu!.ts && last) Q.samples.push(real * 1000);
   const maxSteps = dt > STEP * 1.65 ? 2 : 1;
   const canFuse = !turn.on;
   let fusedStep = false;
@@ -621,15 +579,14 @@ function frame(now: number) {
     } else {
       if (turn.on) {
         const smFrom = desk.sims[turn.from];
-        stepSim(smFrom, null, !turn.committed, Math.max(4000, Math.round(activeAgents(smFrom) * 0.45)));
+        stepSim(smFrom, !turn.committed, Math.max(4000, Math.round(smFrom.n * 0.45)));
         desk.redraw = true;
       }
-      if (!turn.on || turn.arrived) stepSim(desk.sim!, steps === 1 ? ts : null, true);
+      if (!turn.on || turn.arrived) stepSim(desk.sim!, true);
     }
   }
   if (acc >= STEP) acc = STEP * 0.95;
   clipLinks();
-  const timed = ts && steps ? ts : null;
   if (fusedStep) {
     const sm = desk.sim!, g = desk.gpu!, sh = desk.shared!;
     if (!sh.vidTrcCalibrated && desk.videoSrc && desk.videoMix > 0) {
@@ -638,8 +595,8 @@ function frame(now: number) {
     }
     writeUniforms(g, sm, false, true);
     const enc = g.device.createCommandEncoder();
-    const fSlot = encodeStep(enc, 'gead', timed, sm, activeAgents(sm), true);
-    encodeRender(enc, g.ctx.getCurrentTexture().createView({ format: g.srgbFmt }), timed);
+    const fSlot = encodeStep(enc, 'gead', sm, sm.n, true);
+    encodeRender(enc, g.ctx.getCurrentTexture().createView({ format: g.srgbFmt }));
     g.device.queue.submit([enc.finish()]);
     mapForceSlot(fSlot);
     drawnU.set(U); desk.redraw = false;
@@ -647,24 +604,11 @@ function frame(now: number) {
     if (!steps || turn.on) writeUniforms(desk.gpu!);
     if (steps || desk.redraw || !sameU()) {
       const enc = desk.gpu!.device.createCommandEncoder();
-      encodeRender(enc, desk.gpu!.ctx.getCurrentTexture().createView({ format: desk.gpu!.srgbFmt }), timed);
+      encodeRender(enc, desk.gpu!.ctx.getCurrentTexture().createView({ format: desk.gpu!.srgbFmt }));
       desk.gpu!.device.queue.submit([enc.finish()]);
       drawnU.set(U); desk.redraw = false;
     }
   }
-  if (timed) {
-    const gen = simGen;
-    timed.busy = true;
-    timed.read.mapAsync(1).then(() => {
-      if (!desk.dead && simGen === gen) {
-        const [t0, t1] = new BigInt64Array(timed.read.getMappedRange());
-        if (t1 > t0) Q.samples.push(Number(t1 - t0) / 1e6);
-      }
-      try { timed.read.unmap(); } catch { /* destroyed */ }
-      timed.busy = false;
-    }).catch(() => { timed.busy = false; });
-  }
-  qualityCheck(dt);
   for (const s of sources) if (s.motion.k === 'drag' || s.motion.k === 'nudge' || s.flipActive || s.hover > 0.001 || s.lift > 0.001 || s.squash || s.snap || s.flip % 1) placeDom(s);
   if (clock.t > 4) body.classList.add('settled');
 }
@@ -880,6 +824,6 @@ async function main() {
 }
 
 const bootLog: Record<string, number> = {};
-return { encodeStep, encodeRender, chips, chipHit, stats, time, activeAgents, chipUniforms, reseed, recoverGpu, bootLog, bench,
+return { encodeStep, encodeRender, chips, chipHit, stats, time, chipUniforms, reseed, recoverGpu, bootLog, bench,
   dropChip, setDayPhase, main };
 }

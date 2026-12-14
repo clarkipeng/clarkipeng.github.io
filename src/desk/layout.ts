@@ -41,7 +41,7 @@ export interface Card {
   rel: number;
   hoverAnchor?: [number, number, number, number, number, number] | null;
   flipActive?: boolean; flipU?: number; flipFrom?: number; flipX?: number; flipY?: number; pvy?: number; pvz?: number;
-  tossed?: boolean; tossedT?: number; pageLaunched?: boolean; fade?: number; eat?: number; exit?: number[] | null;
+  tossed?: boolean; tossedT?: number; fade?: number; eat?: number; exit?: number[] | null;
   ts?: number; pileSlot?: number;
   domW?: number; domH?: number; domZ?: number; domTf?: string; domTo?: string;
   // layout

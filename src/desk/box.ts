@@ -210,58 +210,47 @@ function commitAtD(region: number, a: number) {
   return Math.max(floorD, Math.min(0.18 * S, minXp - rollR(Math.max(floorD, minXp)) - 18 * k));
 }
 
+// The page's turn tosses what it lifts: a page turns over about its far edge (the spine, span from the corner), so the
+// step the paper first comes over a body, the body takes the page's spin and the speed of the paper where it lies (omega x r:
+// straight up, as the paper there is only starting to lift, and more the further it is from the spine), and the roll
+// pushes it on along the turn at half the fold's speed, so it comes down clear of the page. Box and cards alike: nothing
+// rides the lifting paper (it would slide down to the crease and be swept along with it, the page arching over it).
+// However slowly a hand turns it, the paper tosses it at least as a click's turn does at its fastest (EASES.glide peaks at
+// twice its mean speed), and one that comes down ahead of the paper is tossed again.
+const tossed = new Set<Body>();
+function toss(world: World, sheet: Sheet) {
+  const vt = (shD1 - shD0) / Math.max(shT1 - shT0, 1e-7);
+  if (vt <= 0) return;
+  const c = Math.cos(turn.a), sn = Math.sin(turn.a), span = desk.view.w * c + desk.view.h * sn;
+  const v = Math.max(vt, (2 * span) / T.turnS), om = (Math.PI * v) / span;
+  let over = -1;
+  for (let j = 0; j < sheet.X.length; j++) if (sheet.Z[j] > 1) over = Math.max(over, sheet.X[j]);
+  for (const s of sources) {
+    const b = s.body;
+    if (!b || !s.tossed || s.region !== turn.from || s.lid || s.deck || b.held) continue;
+    const X = -(b.x[0] - (turn.from + 1) * desk.view.w) * c - (b.x[1] - desk.view.h) * sn;
+    if (X - b.bound > over) { if (b.touch) tossed.delete(b); continue; } // no paper over it yet (again, once it is down)
+    if (tossed.has(b)) continue;
+    b.v[0] -= (v * c) / 2; b.v[1] -= (v * sn) / 2; b.v[2] += om * Math.max(0, span - X);
+    b.w[0] += om * sn; b.w[1] -= om * c;
+    tossed.add(b); world.wake(b);
+  }
+}
+
 function stepForces(h: number) {
   const P = desk.phys;
   if (!P) return;
   const { world, sheet } = P, k = desk.view.k, zBase = cardHD();
-  let peelFront = -1, sweepSpeed = 0, turnC = 0, turnSn = 0, spanA = 1;
-  if (turn.on && turn.committed) {
-    for (let j = 0; j < sheet.X.length; j++) if (sheet.Z[j] > 0.8) peelFront = Math.max(peelFront, sheet.X[j]);
-    turnC = Math.cos(turn.a); turnSn = Math.sin(turn.a);
-    spanA = desk.view.w * turnC + desk.view.h * turnSn;
-    const cmdSpeed = (shD1 - shD0) / Math.max(shT1 - shT0, 1e-4);
-    sweepSpeed = Math.max(cmdSpeed, sheet.speed, (1.4 * spanA) / Math.max(T.turnS, 0.3));
-  }
+  if (turn.on && turn.committed) toss(world, sheet); else tossed.clear();
   for (const s of sources) {
     const b = s.body;
     if (!b || (b.held && !s.fly) || s.deck || s.lid) continue;
     b.flatSurface = turn.on && !s.tossed && s.region === turn.to;
     if (s.tossed) {
-      if (turn.on && turn.committed && s.region === turn.from && peelFront >= 0) {
-        const { W, H, D } = dims(s), lp = s.more ? boxLidPose(s) : null, lidExtra = lp ? Math.max(0, -lp.minX - W * 0.5) : 0;
-        const R = b.R;
-        const ex = Math.abs(R[0] * turnC + R[3] * turnSn) * (W * 0.5 + lidExtra * 0.5) + Math.abs(R[1] * turnC + R[4] * turnSn) * (H * 0.5) + Math.abs(R[2] * turnC + R[5] * turnSn) * (D * 0.5);
-        const cx = b.x[0] - R[0] * (lidExtra * 0.5), cy = b.x[1] - R[3] * (lidExtra * 0.5);
-        const X = -((cx - (turn.from + 1) * desk.view.w) * turnC + (cy - desk.view.h) * turnSn);
-        if (X - ex <= peelFront + 64 * k) {
-          const om = (Math.PI * sweepSpeed) / Math.max(spanA, 1);
-          if (s.more) {
-            const wantVx = sweepSpeed * 0.78, wantVy = -sweepSpeed * turnSn * 1.15;
-            if (b.v[0] < wantVx) b.v[0] = wantVx;
-            if (b.v[1] > wantVy) b.v[1] = wantVy;
-            if (b.v[2] < sweepSpeed * 0.18) b.v[2] = sweepSpeed * 0.18;
-            if (b.w[1] < om * 0.65) b.w[1] = om * 0.65;
-          } else {
-            const vAlong = -(b.v[0] * turnC + b.v[1] * turnSn), want = sweepSpeed * 1.34;
-            if (vAlong < want) {
-              const dv = want - vAlong;
-              b.v[0] -= dv * turnC;
-              b.v[1] -= dv * turnSn;
-            }
-            if (b.v[2] < sweepSpeed * 0.10) b.v[2] = sweepSpeed * 0.10;
-            if (!s.pageLaunched) { b.w[0] += om * turnSn * 0.45; b.w[1] -= om * turnC * 0.45; }
-          }
-          s.pageLaunched = true;
-          world.wake(b);
-        }
-      }
       if (s.exit && !eats(s)) {
         world.wake(b); b.friction = 0;
         b.v[0] += s.exit[0] * 7200 * k * h;
         b.v[1] += s.exit[1] * 7200 * k * h;
-      } else if (!s.more && !b.touch) {
-        const nx = b.R[2], ny = b.R[5], nz = b.R[8], vn = b.v[0] * nx + b.v[1] * ny + b.v[2] * nz, dAir = vn * 3.8 * h;
-        b.v[0] -= nx * dAir; b.v[1] -= ny * dAir; b.v[2] -= nz * dAir;
       }
       continue;
     }
@@ -659,7 +648,7 @@ function spawnPulledBody(s: Card, mx: number, my: number, mr: number, z0: number
   spawnCardBody(s, mx, my, Math.min(z0, 14 * k), startYaw, 0, -240 * k, 15 * k);
 }
 
-const markTossed = (s: Card) => Object.assign(s, { tossed: true, tossedT: 0, pageLaunched: false, fade: 0, eat: 0, exit: null });
+const markTossed = (s: Card) => Object.assign(s, { tossed: true, tossedT: 0, fade: 0, eat: 0, exit: null });
 function unpinPage(region: number) {
   if (desk.view.phone || !desk.dealing) return;
   const { world } = throwWorld(), k = desk.view.k;
