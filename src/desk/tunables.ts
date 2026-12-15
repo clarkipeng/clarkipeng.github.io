@@ -95,7 +95,7 @@ export const GROUPS = {
   ],
   // Light: the time of day, and how the slime takes to the light on the page, which the cards block.
   Light: [
-    ['photo', 0, -1, 1, 0.01, 'Slime pull'],
+    ['photo', -0.5, -1, 1, 0.01, 'Slime pull'],
     ['scatter', 0, 0, 1, 0.01, 'Slime scatter'],
     ['dayCycle', 1, 0, 3, 1, 'Mode'],
     ['dayLength', 64, 16, 240, 4, 'Cycle length (s)'],
