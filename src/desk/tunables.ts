@@ -71,7 +71,7 @@ export const GROUPS = {
     ['chipShadow', 0.6, 0, 1.5, 0.01, 'Shadow'],
   ],
   // Slime: the agents, the food band just outside each card's edge, the burst a card landing on the desk sends out from
-  // its edge, the ink an open card puts in, and how the slime takes to the light the renderer casts on the page.
+  // its edge, the ink an open card puts in, and how the slime takes to the light on the page, which the cards block.
   Slime: [
     ['res', 1, 0.2, 1, 0.05, 'Resolution'],
     ['agents', 200000, 4000, 400000, 1000, 'Agents'],

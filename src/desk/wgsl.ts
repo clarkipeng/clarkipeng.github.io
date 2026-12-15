@@ -47,6 +47,11 @@ fn cardEdgeN(c: Card, lp: vec2f) -> vec2f {
   let wl = length(w);
   return select(vec2f(1.0, 0.0), w / wl, wl > 1e-4);
 }
+// How much direct light reaches the desk past whatever lies over it: 1 in the open, 0 under a resting card. h1 and h2 are
+// the gap clearance 4.5 and 16 CSS px toward the key light.
+fn cardLight(h1: f32, h2: f32) -> f32 {
+  return clamp(1.0 - 1.8 * max(clamp(1.0 - h1 / 12.0, 0.0, 1.0) * 0.65, clamp(1.0 - h2 / 44.0, 0.0, 1.0) * 0.42), 0.0, 1.0);
+}
 fn pcg(v: u32) -> u32 {
   let s = v * 747796405u + 2891336453u;
   let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
@@ -118,7 +123,7 @@ fn cardNodePos(k: u32, m: u32) -> vec2f {
 }
 `;
 
-// 3D lubrication / boundary-layer gap pass: evaluates clearance h(x,y) and the 2D air/slime film velocity (Couette shear + incompressible squeeze-film outflow/suction) across cards, peeled note chain, box, and chips.
+// 3D lubrication / boundary-layer gap pass: evaluates clearance h(x,y) and the 2D air/slime film velocity (Couette shear + squeeze-film outflow, only where a card touches the table) across cards, peeled note chain, box, and chips.
 export const GAP_WGSL = COMMON + /* wgsl */ `
 @group(0) @binding(1) var gapSrc: texture_2d<f32>;
 @group(0) @binding(2) var gapDst: texture_storage_2d<rgba16float, write>;
@@ -126,20 +131,15 @@ export const GAP_WGSL = COMMON + /* wgsl */ `
 fn squeezeFlow(zh: f32, dz: f32, rIn: f32, dCss: f32, skirt: f32, wn: vec2f, vSim: vec2f, sw: f32, pCss: vec2f) -> vec3f {
   let landH = max(g.x.x, 6.0);
   let h0 = 2.2;
-  let alt = 1.0 - smoothstep(2.5 * landH, 6.5 * landH, zh);
-  let logR = log((max(zh - dz, 0.0) + h0) / (zh + h0)) * alt;
+  let logR = log((max(zh - dz, 0.0) + h0) / (zh + h0));
   let jet = 0.35 + 1.15 * smoothstep(0.28, 0.78, vnoise(pCss * 0.045 + vec2f(g.st.w * 0.2, 7.3)));
-  var drCss = 0.0;
-  if (logR >= 0.0) {
-    let rawOut = rIn * (exp(0.62 * logR) - 1.0) * jet;
-    drCss = min(rawOut, max(0.0, -dCss) + 24.0) * (1.0 - smoothstep(0.0, skirt * (0.65 + 0.55 * jet), max(dCss, 0.0)));
-  } else {
-    drCss = -rIn * (1.0 - exp(0.44 * logR)) * jet * smoothstep(18.0, -2.0, dCss);
-  }
-  let hShear = 12.0 * landH;
-  let shear = (0.94 / (1.0 + (zh * zh) / (hShear * hShear))) * smoothstep(10.0, -8.0, dCss);
-  let prox = 1.0 - smoothstep(0.6 * landH, 2.2 * landH, zh);
-  let burst = clamp((max(drCss, 0.0) * prox) / (1.5 * landH), 0.0, 1.0);
+  // Only a card on the table moves the film: it squeezes the slime out as it comes down and drags it as it slides. One
+  // hovering, held up or lifting off leaves it be.
+  let contact = 1.0 - smoothstep(0.6 * landH, 2.2 * landH, zh);
+  let rawOut = rIn * (exp(0.62 * max(logR, 0.0)) - 1.0) * jet;
+  let drCss = min(rawOut, max(0.0, -dCss) + 24.0) * (1.0 - smoothstep(0.0, skirt * (0.65 + 0.55 * jet), max(dCss, 0.0))) * contact;
+  let shear = 0.94 * contact * smoothstep(10.0, -8.0, dCss);
+  let burst = clamp(drCss / (1.5 * landH), 0.0, 1.0);
   return vec3f(vSim * shear + wn * (drCss * sw), burst);
 }
 
@@ -664,7 +664,6 @@ fn rollLight(dir: vec2f, th: f32, back: bool) -> f32 {
   if (g.w.x > 0.001 && fadeIn > 1e-3 && maxCoreA * gain > 0.04) {
     let gh1 = textureSampleLevel(gap, samp, (p + LIGHT_DIR.xy * (4.5 * s)) * tp, 0.0).r;
     let gh2 = textureSampleLevel(gap, samp, (p + LIGHT_DIR.xy * (16.0 * s)) * tp, 0.0).r;
-    let slimeOcc = max(clamp(1.0 - gh1 / 12.0, 0.0, 1.0) * 0.65, clamp(1.0 - gh2 / 44.0, 0.0, 1.0) * 0.42);
     let pH = mix(1.0, gamma, 0.6);
     let uC = clamp(a * gain, 0.0, 1.4);
     let hc = pow(max(uC, 1e-4), pH);
@@ -678,7 +677,7 @@ fn rollLight(dir: vec2f, th: f32, back: bool) -> f32 {
     let normal = normalize(vec3f(dir * (nAlong * cTh + nLocal.z * sTh) + vec2f(-dir.y, dir.x) * nPerp, -nAlong * sTh + nLocal.z * cTh));
     surfN = normal;
     let light = normalize(vec3f(LIGHT_DIR.xy, 0.88)); let half_dir = normalize(light + vec3f(0.0, 0.0, 1.0));
-    let directVis = clamp(1.0 - slimeOcc * 1.8, 0.0, 1.0);
+    let directVis = cardLight(gh1, gh2);
     let lambert = dot(normal, light) - light.z;
     let lit = max(lambert, 0.0) * directVis; let shade = max(-lambert, 0.0);
     let amp = clamp(g.w.x / 6.0, 0.0, 1.35);
@@ -1299,9 +1298,13 @@ fn sense(p: vec2f, gsz: vec2i, eMax: vec2i) -> vec2f {
   let fRes = ef.g;
   let hungerFade = mix(0.54, 1.12, clamp(fRes * 2.2, 0.0, 1.0));
   v = v * hungerFade + (0.92 * fRes) / (1.0 + 0.9 * v);
-  // Light pull (g.st.x): the light falling here draws agents in (> 0) or drives them off (< 0).
-  let lp = clamp(vec2i(wp / max(g.a.w, 1e-3) * 0.5), vec2i(0), vec2i(textureDimensions(light)) - 1);
-  let lit = min(dot(textureLoad(light, lp, 0).rgb, vec3f(1.0)), 1.0);
+  // Light pull (g.st.x): the light falling here, less what the cards over it block, draws agents in (> 0) or drives
+  // them off (< 0).
+  let sw = max(g.a.w, 1e-3);
+  let lp = clamp(vec2i(wp / sw * 0.5), vec2i(0), vec2i(textureDimensions(light)) - 1);
+  let h1 = textureLoad(gap, clamp(vec2i(wp + LIGHT_DIR.xy * (4.5 * sw)), vec2i(0), gsz - 1), 0).r;
+  let h2 = textureLoad(gap, clamp(vec2i(wp + LIGHT_DIR.xy * (16.0 * sw)), vec2i(0), gsz - 1), 0).r;
+  let lit = min(dot(textureLoad(light, lp, 0).rgb, vec3f(1.0)), 1.0) * cardLight(h1, h2);
   return vec2f(v + ef.r * g.f.x + g.st.x * lit, fRes);
 }
 
