@@ -1278,6 +1278,7 @@ const AGENT_WGSL = COMMON + /* wgsl */ `
 @group(0) @binding(3) var trail: texture_2d<f32>;
 @group(0) @binding(4) var etex: texture_2d<f32>;
 @group(0) @binding(5) var gap: texture_2d<f32>;
+@group(0) @binding(6) var light: texture_2d<f32>; // the renderer's light, 2 CSS px per texel: x sun, y lamp, z moon
 
 var<private> rs: u32;
 var<workgroup> wgChip: array<vec4f, ${NCH}>;
@@ -1298,7 +1299,10 @@ fn sense(p: vec2f, gsz: vec2i, eMax: vec2i) -> vec2f {
   let fRes = ef.g;
   let hungerFade = mix(0.54, 1.12, clamp(fRes * 2.2, 0.0, 1.0));
   v = v * hungerFade + (0.92 * fRes) / (1.0 + 0.9 * v);
-  return vec2f(v + ef.r * g.f.x, fRes);
+  // Light pull (g.st.x): the light falling here draws agents in (> 0) or drives them off (< 0).
+  let lp = clamp(vec2i(wp / max(g.a.w, 1e-3) * 0.5), vec2i(0), vec2i(textureDimensions(light)) - 1);
+  let lit = min(dot(textureLoad(light, lp, 0).rgb, vec3f(1.0)), 1.0);
+  return vec2f(v + ef.r * g.f.x + g.st.x * lit, fRes);
 }
 
 @compute @workgroup_size(128)

@@ -301,7 +301,7 @@ function createSim(g: Gpu, page: number) {
     page, origin, W, H, EW, EH, n, ref, dpr, trail, gap, etex, dep, agents, mask, maskW, maskH, parity: 0, t: 0, warm: 0, gapDirty: 3,
     gapBG: [0, 1].map((p) => bg(g.gapPipe, [U0, view_(gap[p]), view_(gap[1 - p])])),
     eBG: [0, 1].map((p) => bg(g.ePipe, [U0, view_(etex[p]), view_(etex[1 - p]), view_(gap[1 - p]), view_(trail[p])])),
-    agentBG: [0, 1].map((p) => bg(g.agentPipe, [U0, { buffer: agents }, { buffer: dep }, view_(trail[p]), view_(etex[1 - p]), view_(gap[1 - p])])),
+    agentBG: [0, 1].map((p) => bg(g.agentPipe, [U0, { buffer: agents }, { buffer: dep }, view_(trail[p]), view_(etex[1 - p]), view_(gap[1 - p]), desk.shared!.lightView])),
     diffuseBG: [0, 1].map((p) => bg(g.diffusePipe, [U0, { buffer: dep }, view_(trail[p]), view_(trail[1 - p])])),
     forceBG: [0, 1].map((p) => bg(g.forcePipe, [U0, view_(trail[1 - p]), { buffer: desk.shared!.forceOut }])),
   };

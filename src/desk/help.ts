@@ -16,6 +16,7 @@ export const HELP: Record<string, string> = {
   hoverE: 'How strongly a hovered card excites the slime around it (agents speed up and gather there).',
   cursorE: 'How strongly the cursor excites the slime under it.',
   // Card food nodes
+  photo: 'How the slime reacts to the light falling on the page: above 0 it gathers in the light, below 0 it flees to the dark.',
   edge: 'How much food the 3 discrete point nodes under each card put out (depletes as veins feed and slowly recharges).',
   ridge: 'How far out from a card\'s center toward its edge those food nodes sit.',
   ridgeW: 'How wide each food node\'s scent patch is.',

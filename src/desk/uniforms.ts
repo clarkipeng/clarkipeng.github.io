@@ -377,7 +377,7 @@ function writeUniforms(g: Gpu, sm: Sim = desk.sim!, hold = false, stepping = fal
   U[44] = st.soft; U[45] = st.grain; U[G_AT.boxQuads] = nBoxQuads; U[G_AT.drawLen] = drawLen;
   U[48] = T.relief; U[49] = !desk.view.phone && (turn.on ? s.page === turn.from : s === desk.sim) ? 1 : 0; U[50] = inkMask; U[51] = st.opacity;
   U[52] = SHADOW_SOFT; U[53] = T.shadow; U[54] = LAND.release; U[55] = sh.vidTrcFix ?? 0;
-  U[56] = 0; U[57] = T.ridgeW * d; U[58] = cssW; U[59] = s.t;
+  U[56] = T.photo; U[57] = T.ridgeW * d; U[58] = cssW; U[59] = s.t;
   U[60] = stBg[0]; U[61] = stBg[1]; U[62] = stBg[2]; U[63] = cssH;
   U[64] = sh.CW; U[65] = sh.CH; U[66] = 0; U[67] = turn.on ? 1 : 0;
   U[68] = T.cardThick; U[69] = desk.view.k; U[70] = hold ? 1 : 0; U[G_AT.note] = noteCard ? noteCard.id : -1;
