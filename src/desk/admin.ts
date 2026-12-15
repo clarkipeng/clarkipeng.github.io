@@ -59,10 +59,10 @@ export function mountAdmin(desk: Desk) {
           if (v && !coll) coll = import('./colliders.ts').then((m) => m.showColliders());
           else if (!v && coll) { void coll.then((stop) => stop()); coll = null; }
         } },
-      hook('mlog', 'Log to console', 'Logs auto quality, landings and clip playback to the console.', false),
+      hook('mlog', 'Log to console', 'Logs clip playback to the console.', false),
       hook('skipIntro', 'Skip intro', 'Start with the cards in place instead of dealing them.'),
       hook('still', 'Reduced motion', 'Act as if the system asked for reduced motion.'),
-      { ...hook('load', 'GPU stress', 'Extra GPU work per agent, to test the auto quality.', true, 0), range: [0, 500, 10] },
+      { ...hook('load', 'GPU stress', 'Extra GPU work per agent, to see how the desk runs on a slower GPU.', true, 0), range: [0, 500, 10] },
       { key: 'intro', label: 'Intro', acts: [{ text: 'Replay', hint: 'Deal the page again from bare paper.', run: () => desk.drawFrom(desk.page, { delay: desk.INTRO_DELAY }) }] },
     ]],
     ...(['Light', 'Physics', 'Cards', 'Chips', 'Slime'] as const).map((name): [string, Row[]] => [name, params(GROUPS[name])]),

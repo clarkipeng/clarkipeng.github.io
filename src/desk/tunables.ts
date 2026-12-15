@@ -71,7 +71,7 @@ export const GROUPS = {
     ['chipShadow', 0.6, 0, 1.5, 0.01, 'Shadow'],
   ],
   // Slime: the agents, the food band just outside each card's edge, the burst a card landing on the desk sends out from
-  // its edge, the ink an open card puts in, and how the slime takes to the light on the page, which the cards block.
+  // its edge, and the ink an open card puts in.
   Slime: [
     ['res', 1, 0.2, 1, 0.05, 'Resolution'],
     ['agents', 200000, 4000, 400000, 1000, 'Agents'],
@@ -87,14 +87,16 @@ export const GROUPS = {
     ['hoverE', 0.04, 0, 0.2, 0.002, 'Hover stir'],
     ['cursorE', 0.1, 0, 0.2, 0.002, 'Cursor stir'],
     ['edge', 0.55, 0, 2, 0.01, 'Card pull'],
-    ['photo', 0, -1, 1, 0.01, 'Light pull'],
     ['ridge', 7, 0, 40, 0.5, 'Pull distance'],
     ['ridgeW', 3.5, 1, 24, 0.5, 'Pull width'],
     ['landBurst', 1.8, 0, 6, 0.05, 'Landing burst'],
     ['emitIn', 0.8, 0.1, 4, 0.1, 'Open card ink in'],
     ['emitOut', 4, 0.5, 12, 0.25, 'Open card ink out'],
   ],
+  // Light: the time of day, and how the slime takes to the light on the page, which the cards block.
   Light: [
+    ['photo', 0, -1, 1, 0.01, 'Slime pull'],
+    ['scatter', 0, 0, 1, 0.01, 'Slime scatter'],
     ['dayCycle', 1, 0, 3, 1, 'Mode'],
     ['dayLength', 64, 16, 240, 4, 'Cycle length (s)'],
   ],

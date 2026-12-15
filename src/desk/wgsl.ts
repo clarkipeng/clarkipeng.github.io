@@ -1291,6 +1291,14 @@ fn packAgent(pos: vec2f, ang0: f32, puff: f32, ink: vec3f, nrg: f32, dith: f32) 
   let scInk = clamp(ink * (1.0 / 3.2) + vec3f(dith), vec3f(0.0), vec3f(1.0));
   return vec4u(bitcast<u32>(pos.x), bitcast<u32>(pos.y), pack2x16float(vec2f(ang, puff)), pack4x8unorm(vec4f(scInk, clamp(nrg, 0.0, 1.0))));
 }
+// The light falling on the desk here, less what the cards over it block: 0 in the dark or a card's shade, 1 in full light.
+fn litAt(wp: vec2f, gsz: vec2i) -> f32 {
+  let sw = max(g.a.w, 1e-3);
+  let lp = clamp(vec2i(wp / sw * 0.5), vec2i(0), vec2i(textureDimensions(light)) - 1);
+  let h1 = textureLoad(gap, clamp(vec2i(wp + LIGHT_DIR.xy * (4.5 * sw)), vec2i(0), gsz - 1), 0).r;
+  let h2 = textureLoad(gap, clamp(vec2i(wp + LIGHT_DIR.xy * (16.0 * sw)), vec2i(0), gsz - 1), 0).r;
+  return min(dot(textureLoad(light, lp, 0).rgb, vec3f(1.0)), 1.0) * cardLight(h1, h2);
+}
 fn sense(p: vec2f, gsz: vec2i, eMax: vec2i) -> vec2f {
   let wp = wrap(p); let ip = clamp(vec2i(wp), vec2i(0), gsz - 1);
   var v = textureLoad(trail, ip, 0).a;
@@ -1298,14 +1306,8 @@ fn sense(p: vec2f, gsz: vec2i, eMax: vec2i) -> vec2f {
   let fRes = ef.g;
   let hungerFade = mix(0.54, 1.12, clamp(fRes * 2.2, 0.0, 1.0));
   v = v * hungerFade + (0.92 * fRes) / (1.0 + 0.9 * v);
-  // Light pull (g.st.x): the light falling here, less what the cards over it block, draws agents in (> 0) or drives
-  // them off (< 0).
-  let sw = max(g.a.w, 1e-3);
-  let lp = clamp(vec2i(wp / sw * 0.5), vec2i(0), vec2i(textureDimensions(light)) - 1);
-  let h1 = textureLoad(gap, clamp(vec2i(wp + LIGHT_DIR.xy * (4.5 * sw)), vec2i(0), gsz - 1), 0).r;
-  let h2 = textureLoad(gap, clamp(vec2i(wp + LIGHT_DIR.xy * (16.0 * sw)), vec2i(0), gsz - 1), 0).r;
-  let lit = min(dot(textureLoad(light, lp, 0).rgb, vec3f(1.0)), 1.0) * cardLight(h1, h2);
-  return vec2f(v + ef.r * g.f.x + g.st.x * lit, fRes);
+  // Light pull (g.st.x): light draws agents in (> 0) or drives them off (< 0).
+  return vec2f(v + ef.r * g.f.x + g.st.x * litAt(wp, gsz), fRes);
 }
 
 @compute @workgroup_size(128)
@@ -1433,6 +1435,8 @@ fn main(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_ind
   let sr = sense(pos + dirR * sd, gsz, eMax);
   let f = sf.x; let l = sl.x; let r = sr.x;
   if (f < l && f < r) { ang += (rnd() - 0.5) * 2.0 * turn; } else if (l > r) { ang -= turn; } else if (r > l) { ang += turn; }
+  // Light scatter (g.pg.z): in light an agent loses its way, turning at random, up to any direction at 1 in full light.
+  ang += (rnd() - 0.5) * 6.2831853 * g.pg.z * litAt(pos, gsz);
   ${LOAD ? `var burn = pos.x; for (var z = 0u; z < ${LOAD}u; z++) { burn = fract(burn * 1.618 + 0.37); } ang += burn * 1e-12;` : ''}
   pos = wrap(pos + dir(ang) * g.b.x * (1.0 + g.f.y * e + g.y.x * puff));
 
