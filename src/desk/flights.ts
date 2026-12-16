@@ -8,7 +8,11 @@ export function mountFlights() {
 const desk = currentDesk();
 const { reduced, holdPage, T, sources, placeDom, next, turn } = desk;
 
-const homeOf = (s: Card): [number, number, number] => [(s.region + s.slot!.x / REF_W) * desk.view.w, (s.slot!.y / REF_H) * desk.view.h, s.slot!.r];
+function homeOf(s: Card): [number, number, number] {
+  const { x, y, r } = s.slot!;
+  if (s.landing) return [...s.landing, r];
+  return [(s.region + x / REF_W) * desk.view.w, (y / REF_H) * desk.view.h, r];
+}
 
 // Physical rigid-body deal & gather timing: cards launch as real 3D bodies from the box mouth and are guided by forces in physics.ts.
 const DRAW = { dur: 0.72, fan: 0.22 };

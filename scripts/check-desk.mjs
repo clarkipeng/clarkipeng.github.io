@@ -513,6 +513,8 @@ try {
   check(e5Turn.heldBlankAtStart === true, `incoming page was not held blank at start of turn: ${JSON.stringify(e5Turn)}`);
   await waitSettled(page, 20000);
   await page.waitForTimeout(400);
+  check(await page.evaluate(() => document.scrollingElement.scrollWidth === innerWidth && document.querySelector('#desk .links').inert),
+    'offscreen desk links or sideways scrolling can displace research link targets');
 
   for (const k of ['vp2', 'pdfr']) {
     await verifyHoverVideo(k, 'publications-contain', true);
@@ -587,8 +589,43 @@ try {
   const phoneMedia = await page.evaluate(() => window.__j.media());
   check(!!phoneMedia.src && phoneMedia.mix > 0.5, `phone scroll autoplay failed: ${JSON.stringify(phoneMedia)}`);
 
+  // A short phone note can fall closed again after a successful tap. Check it at rest.
+  async function checkPhoneNote() {
+    const phoneNote = page.locator('.note .hit');
+    await phoneNote.evaluate(el => el.scrollIntoView({ block: 'center' }));
+    await phoneNote.click();
+    await waitDesk(page, () => window.__j.sources.find(s => s.kind === 'note').ch?.rest, 6);
+    const noteTargets = await page.locator('.note.flipped .back a').evaluateAll(links => links.filter(a => {
+      const r = a.getBoundingClientRect();
+      return r.top >= 0 && r.bottom <= innerHeight && r.width >= 40 && r.height >= 40
+        && document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === a;
+    }).length);
+    check(noteTargets === 6, `phone note has ${noteTargets}/6 usable links at width ${page.viewportSize().width}`);
+    await phoneNote.press('Enter');
+    await waitDesk(page, () => !window.__j.sources.find(s => s.kind === 'note').ch, 6);
+  }
+  await checkPhoneNote();
+
+  await page.setViewportSize({ width: 844, height: 390 });
+  await waitSettled(page, 12000, () => window.__j.view().w === 844);
+  check(await page.evaluate(() => window.__j.view().phone && document.documentElement.scrollHeight > innerHeight
+    && getComputedStyle(document.querySelector('.links')).position === 'absolute'), 'landscape phone lost the scrolling card column');
+  await checkPhoneNote();
+
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await waitSettled(page, 12000, () => window.__j.view().w === 768);
+  const overlaps = await page.evaluate(() => {
+    const cards = window.__j.sources.filter(s => s.featured && s.region === 0);
+    const rects = cards.map(s => s.el.getBoundingClientRect());
+    return cards.flatMap((s, i) => cards.slice(0, i).filter((_, j) => {
+      const a = rects[i], b = rects[j];
+      return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+    }).map(o => [s.key, o.key]));
+  });
+  check(await page.evaluate(() => !window.__j.view().phone) && !overlaps.length, `tablet featured cards overlap or desk hidden: ${JSON.stringify(overlaps)}`);
+
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.waitForFunction(() => window.__j.view().phone === false, null, { timeout: 10000 });
+  await waitSettled(page, 10000, () => window.__j.view().w === 1440 && !window.__j.view().phone);
   await page.waitForTimeout(700);
   const postResize = await page.evaluate(() => {
     const iv = window.__j.stats().intervals.slice(-40);
@@ -638,6 +675,16 @@ try {
   await pRed.emulateMedia({ reducedMotion: 'reduce' });
   await pRed.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
   await pRed.waitForFunction(() => document.querySelector('#desk.settled'), null, { timeout: 12000 });
+  const noteHit = pRed.locator('.src.note .hit');
+  const closed = await noteHit.boundingBox();
+  await noteHit.press('Enter');
+  await pRed.keyboard.press('Tab');
+  const foldedFocus = await pRed.evaluate((top) => {
+    const a = document.activeElement, r = a.getBoundingClientRect();
+    return a.matches('.src.note .back a:focus-visible') && getComputedStyle(a).outlineStyle !== 'none'
+      && r.bottom < top && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === a;
+  }, closed.y);
+  check(foldedFocus, 'reduced-motion keyboard focus missed the folded sheet above the crease');
   await pRed.setViewportSize({ width: 390, height: 844 });
   await pRed.waitForFunction(() => window.__j?.view()?.phone === true, null, { timeout: 10000 });
   await pRed.evaluate(() => window.scrollTo(0, 420));
@@ -717,7 +764,8 @@ try {
     // Flip Post-it back closed
     const closePt = await page.evaluate(() => {
       const r = document.querySelector('.src[data-key="note"] .back').getBoundingClientRect();
-      return { x: r.left + r.width * 0.5, y: r.top + r.height * 0.72 };
+      // The center gutter stays between columns even when the paper is rotated.
+      return { x: r.left + r.width * 0.5, y: r.top + r.height * 0.5 };
     });
     await page.mouse.click(closePt.x, closePt.y);
     await page.waitForFunction(() => !window.__j.sources.find((s) => s.key === 'note').flipTo, null, { timeout: 5000 });

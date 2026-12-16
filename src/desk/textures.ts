@@ -8,7 +8,6 @@ type Ctx = OffscreenCanvasRenderingContext2D;
 interface Link { a: HTMLAnchorElement; x: number; y: number; w: number; h: number; tx: number; base: number; tw: number }
 interface BackLine { t: string; f: { font: string; color: string }; y: number }
 interface BackLayout { lines: BackLine[]; links: Link[]; w: number; h: number; need: number; stamp?: { x: number; y: number } | null }
-type Row = [HTMLAnchorElement, number, number][];
 
 export function mountTextures() {
 const desk = currentDesk();
@@ -27,7 +26,7 @@ function paintBox(x: Ctx, s: Card, S: number) {
   x.save(); x.scale(S, S); x.clearRect(0, 0, s.w, s.h);
   const g = x.createLinearGradient(0, 0, fw, fh);
   g.addColorStop(0, '#fbf9f3'); g.addColorStop(1, TOK.stock);
-  x.fillStyle = g; x.fillRect(0, 0, fw, fh);
+  x.fillStyle = g; x.fillRect(0, 0, fw + 1, fh + 1);
   paintVeins(x, [7, 7, fw - 14, fh - 14], rng(31 + s.region * 7), 14, 0.28);
   x.strokeStyle = TOK.inkLine; x.lineWidth = 1; x.strokeRect(7.5, 7.5, fw - 15, fh - 15);
   // Transparent semicircular thumb notch on the open left mouth (x = 0).
@@ -70,7 +69,7 @@ function paintLid(x: Ctx, s: Card, S: number, outside: boolean) {
   const fw = Math.max(8, s.w - BOX_T), fh = s.h - BOX_T, rr = Math.min(18, fw * 0.6);
   x.save(); x.scale(S, S); x.clearRect(0, 0, s.w, s.h);
   x.fillStyle = outside ? TOK.stock : '#efeadf';
-  x.fillRect(0, 0, fw, fh);
+  x.fillRect(0, 0, fw + 1, fh + 1);
   if (outside) {
     x.strokeStyle = 'rgba(255, 253, 246, 0.95)'; x.lineWidth = 1.2;
     x.beginPath(); x.moveTo(0.6, 0); x.lineTo(0.6, fh); x.moveTo(0, 0.6); x.lineTo(fw, 0.6); x.stroke();
@@ -126,31 +125,47 @@ function drawCard(s0: Card, S0: number) {
     x.fillText(s.sub!, 21, 16 + s.lines!.length * 21.5 + 6 + 13);
   } else if (s.kind === 'note') {
     x.font = HAND; x.fillStyle = TOK.text2;
-    s.lines!.forEach((l, i) => x.fillText(l, 16, 14 + 19 + i * 26.5));
+    const top = STRIP + (s.h - STRIP - s.lines!.length * 26.5) / 2;
+    s.lines!.forEach((l, i) => x.fillText(l, 16, top + 19 + i * 26.5));
   }
   return { canvas: c, mediaPx };
 }
 
 const STOCK = (kind: string) => ({ photo: TOK.film, note: TOK.note } as Record<string, string>)[kind] ?? TOK.stock;
 const TYPE = {
-  get body() { return { font: font(400), lh: 19 * desk.TS, color: TOK.body }; },
-  get link() { return { font: font(500), color: TOK.inkDeep }; },
+  get size() { return (TOK.fs + 1) * desk.TS; },
+  get body() { return { font: font(400, TYPE.size), lh: TOK.lhBody * desk.TS, color: TOK.body }; },
+  get link() { return { font: font(550, TYPE.size), color: TOK.inkDeep }; },
   noteHand: { font: HAND, color: TOK.text2 },
 };
 const BK = {
-  pad: 12, get first() { return BK.pad + 16 * desk.TS; }, get row() { return 22 * desk.TS; },
-  get gap() { return 12 * desk.TS; }, get bottom() { return BK.pad - 7 + 13 * desk.TS; },
+  pad: 16, touch: 44, get first() { return BK.pad + TYPE.size; },
+  get row() { return desk.view.phone ? BK.touch : 26 * desk.TS; },
+  get gap() { return 16 * desk.TS; },
+  get bottom() { return BK.pad + BK.row / 2 - TYPE.size / 3; },
 };
 
-const linkAt = (a: HTMLAnchorElement, x: number, base: number, tw: number, h = BK.row) => ({ a, x: x - 4, y: base - 16, w: tw + 8, h, tx: x, base, tw });
-function backLayout(s: Card, b: CardBox = s, loose = false): BackLayout {
-  const w = b.w, m = measure(), { pad, row } = BK;
+function linkAt(a: HTMLAnchorElement, tx: number, base: number, tw: number, size = TYPE.size): Link {
+  const h = BK.row, w = Math.max(tw + 12, h);
+  return { a, x: tx - (w - tw) / 2, y: base - size / 3 - h / 2, w, h, tx, base, tw };
+}
+function backLayout(s: Card, b: CardBox = s): BackLayout {
+  const w = b.w, m = measure();
   if (s.kind === 'note') {
     m.font = TYPE.noteHand.font;
-    const [first, r, bottom] = loose ? [16 + 16 * desk.TS, 24 * desk.TS, 9 + 13 * desk.TS] : [BK.first, row, BK.bottom];
-    const n = s.backLinks!.length, two = !loose && first + (n - 1) * r + bottom + STRIP > b.h, per = two ? Math.ceil(n / 2) : n;
-    const links = s.backLinks!.map((a, i) => linkAt(a, pad + (i >= per ? Math.round((w - 2 * pad) / 2) : 0), first + (i % per) * r, m.measureText(a.textContent!).width));
-    return { lines: [], links, w, h: b.h, need: first + (per - 1) * r + bottom + STRIP };
+    // Leave the fold clear. Size the sheet and the projected targets from the same two columns.
+    const rows = Math.ceil(s.backLinks!.length / 2), target = 44, notePad = 12;
+    const need = STRIP + 2 * notePad + rows * target;
+    const pitch = (Math.max(b.h, need) - STRIP - 2 * notePad) / rows;
+    const widths = s.backLinks!.map(a => m.measureText(a.textContent!).width);
+    const leftWidth = Math.max(target, ...widths.slice(0, rows)), rightWidth = Math.max(target, ...widths.slice(rows));
+    const margin = (w - leftWidth - rightWidth) / 3;
+    const links = s.backLinks!.map((a, i) => {
+      const tx = i < rows ? margin : w - margin - rightWidth, cy = notePad + (i % rows + 0.5) * pitch;
+      const tw = widths[i];
+      return { a, tx, tw, base: cy + 6, x: tx - 4, y: cy - target / 2, w: Math.max(tw + 8, target), h: target };
+    });
+    return { lines: [], links, w, h: b.h, need };
   }
   const stamped = s.inkHex && s.img ? backText(s, b, STAMP_SIZE) : null;
   return stamped && stamped.need <= b.h ? stamped : backText(s, b, null);
@@ -161,26 +176,34 @@ function backText(s: Card, b: CardBox, stamp: [number, number] | null): BackLayo
   let y = BK.first - f.lh;
   m.font = f.font;
   for (const t of s.backParas!) {
-    y += 8;
+    if (lines.length) y += 8;
     let line = '';
     for (const word of t.split(' ')) {
       const test = line ? line + ' ' + word : word;
-      if (line && m.measureText(test).width > (st && y + f.lh - 13 * desk.TS < below ? narrow : w - 2 * pad)) { y += f.lh; lines.push({ t: line, f, y }); line = word; } else line = test;
+      if (line && m.measureText(test).width > (st && y + f.lh - TYPE.size < below ? narrow : w - 2 * pad)) { y += f.lh; lines.push({ t: line, f, y }); line = word; } else line = test;
     }
     if (line) { y += f.lh; lines.push({ t: line, f, y }); }
   }
   m.font = TYPE.link.font;
-  const rows: Row[] = [[]];
-  let x = pad;
-  for (const a of s.backLinks!) {
-    const tw = m.measureText(a.textContent!).width;
-    if (x + tw > w - pad && x > pad) { rows.push([]); x = pad; }
-    rows.at(-1)!.push([a, x, tw]); x += tw + BK.gap;
+  // Use the fewest rows that fit, balancing the columns so a fourth link never sits alone.
+  const items = s.backLinks!.map((a) => ({ a, tw: m.measureText(a.textContent!).width }));
+  let rows = 1, cols = items.length;
+  const left: number[] = [];
+  for (;; rows++) {
+    cols = Math.ceil(items.length / rows);
+    let x = pad;
+    for (let i = 0; i < cols; i++) {
+      left[i] = x;
+      let width = 0;
+      for (let j = i; j < items.length; j += cols) width = Math.max(width, items[j].tw);
+      x += width + BK.gap;
+    }
+    if (cols <= 1 || x - BK.gap <= w - pad) break;
   }
-  const need = Math.ceil((lines.length ? y : 0) + 32 + BK.bottom + (rows.length - 1) * row);
-  const base0 = b.h - BK.bottom - (rows.length - 1) * row;
-  const links = rows.flatMap((r, i) => r.map(([a, lx, tw]) => linkAt(a, lx, base0 + i * row, tw)));
-  return { lines, links, w, h: b.h, need: Math.max(need, Math.ceil(below + 20 + BK.bottom + (rows.length - 1) * row)), stamp: st };
+  const footer = BK.bottom + (rows - 1) * row;
+  const links = items.map(({ a, tw }, i) => linkAt(a, left[i % cols], b.h - footer + Math.floor(i / cols) * row, tw));
+  const need = Math.ceil(Math.max((lines.length ? y : 0) + 32, below + 20) + footer);
+  return { lines, links, w, h: b.h, need, stamp: st };
 }
 
 function rng(seed: number) { let t = seed >>> 0; return () => ((t = (t * 1664525 + 1013904223) >>> 0) / 4294967296); }
@@ -189,15 +212,16 @@ function grain(x: Ctx, cw: number, ch: number, amt: number, seed: number) {
   for (let i = 0; i < d.length; i += 4) { const n = (r() - 0.5) * amt; d[i] += n; d[i + 1] += n; d[i + 2] += n; }
   x.putImageData(img, 0, 0);
 }
-function penLine(x: Ctx, x0: number, x1: number, y: number, seed: number, width: number) {
-  const r = rng(seed * 7919 + 17), tilt = (r() - 0.5) * 1.2, ph = r() * 6.28, n = Math.max(4, Math.round((x1 - x0) / 6));
-  x.beginPath();
+// One hand-drawn path in hit-target coordinates, shared by the printed ink and the interactive stroke.
+function penLine(k: Link, seed: number) {
+  const r = rng(seed * 7919 + 17), tilt = (r() - 0.5) * 1.2, ph = r() * 6.28, n = Math.max(4, Math.round(k.tw / 6));
+  let path = '';
   for (let i = 0; i <= n; i++) {
-    const u = i / n, px = x0 - 2 + (x1 - x0 + 3) * u;
-    const py = y + tilt * (u - 0.5) + Math.sin(ph + u * 5) * 0.45;
-    if (i) x.lineTo(px, py); else x.moveTo(px, py);
+    const u = i / n, px = k.tx - k.x - 2 + (k.tw + 3) * u;
+    const py = k.base - k.y + 5 + tilt * (u - 0.5) + Math.sin(ph + u * 5) * 0.45;
+    path += `${i ? 'L' : 'M'}${px.toFixed(2)} ${py.toFixed(2)}`;
   }
-  x.lineWidth = width; x.lineCap = 'round'; x.lineJoin = 'round'; x.stroke();
+  return path;
 }
 
 function drawBack(s0: Card, S0: number) {
@@ -215,15 +239,14 @@ function drawBack(s0: Card, S0: number) {
   }
   x.textBaseline = 'alphabetic';
   for (const l of lines) { x.font = l.f.font; x.fillStyle = l.f.color; x.fillText(l.t, pad, l.y); }
-  links.forEach((k, i) => {
-    const t = k.a.textContent!;
-    if (s.kind === 'note') {
-      x.font = TYPE.noteHand.font; x.fillStyle = TOK.text2; x.fillText(t, k.tx, k.base);
-      x.strokeStyle = TOK.inkLine; penLine(x, k.tx, k.tx + k.tw, k.base + 4, i + 1, 1.3);
-      return;
-    }
-    x.font = TYPE.link.font; x.fillStyle = TYPE.link.color; x.fillText(t, k.tx, k.base);
-    x.strokeStyle = TOK.inkLine; penLine(x, k.tx, k.tx + k.tw, k.base + 4, s.id * 13 + i, 1.15);
+  const note = s.kind === 'note', type = note ? TYPE.noteHand : TYPE.link;
+  x.font = type.font; x.fillStyle = type.color; x.strokeStyle = TOK.inkLine;
+  x.lineWidth = note ? 1.3 : 1.15; x.lineCap = x.lineJoin = 'round';
+  const printed = links.map((k, i) => {
+    const path = penLine(k, (note ? 1 : s.id * 13) + i);
+    x.fillText(k.a.textContent!, k.tx, k.base);
+    x.save(); x.translate(k.x, k.y); x.stroke(new Path2D(path)); x.restore();
+    return { ...k, path };
   });
   const stampUV = stamp
     ? [
@@ -233,7 +256,7 @@ function drawBack(s0: Card, S0: number) {
         (Math.round(stamp.y * S) + Math.round(STAMP_SIZE[1] * S)) / (h * S),
       ]
     : [0, 0, 0, 0];
-  return { canvas: c, links, w, h, print, stampUV };
+  return { canvas: c, links: printed, w, h, print, stampUV };
 }
 
 function developStamp(s: Card) {
@@ -247,14 +270,18 @@ function drawLidOutside(s: Card, S: number) {
   return { canvas: c, links: [], w: s.w, h: s.h, print: null, stampUV: [0, 0, 0, 0] };
 }
 const design = (s: Card): Card => (s.k && s.k !== 1 ? { ...s, w: s.w / s.k, h: s.h / s.k } : s);
-function placeBackLinks(_s: Card, links: Link[]) {
-  for (const k of links) Object.assign(k.a.style, { left: k.x + 'px', top: k.y + 'px', width: k.w + 'px', height: k.h + 'px' });
+function placeBackLinks(links: (Link & { path: string })[]) {
+  for (const k of links) {
+    Object.assign(k.a.style, { left: k.x + 'px', top: k.y + 'px', width: k.w + 'px', height: k.h + 'px' });
+    k.a.querySelector('svg')?.remove();
+    k.a.insertAdjacentHTML('beforeend', `<svg aria-hidden="true"><path pathLength="1" d="${k.path}"/></svg>`);
+  }
 }
 
 function paintPlainBack(s: Card, S: number) {
   const cs = desk.view.cs || 1, region = s.region, portrait = s.w <= s.h, w = s.w, h = s.h;
   const c = new OffscreenCanvas(Math.ceil(w * S), Math.ceil(h * S)), x = c.getContext('2d')!;
-  x.scale(S, S); x.fillStyle = STOCK(s.kind); x.fillRect(0, 0, w, h);
+  x.scale(S, S); x.fillStyle = STOCK(s.kind); x.fillRect(0, 0, w + 1, h + 1);
   if (hinged(s)) { x.translate(w, h); x.rotate(Math.PI); }
   x.font = font(500, 26 * cs, 'Caveat'); x.fillStyle = TOK.text2; x.textAlign = 'center'; x.textBaseline = 'middle';
   if (portrait) { x.translate(w * 0.27, h / 2); x.rotate(-Math.PI / 2); } else { x.translate(w / 2, h * 0.73); x.rotate(Math.PI); }
@@ -319,7 +346,7 @@ async function buildAtlas(g: Gpu) {
     g.device.queue.copyExternalImageToTexture({ source: c }, { texture: atlas, origin: p }, [c.width, c.height]);
     const t = src.kind === 'deck' ? BOX_T * (src.k || 1) : 0;
     src.buv = [p.x / AW, p.y / AH, (p.x + (src.w - t) * S) / AW, (p.y + (src.h - t) * S) / AH];
-    placeBackLinks(src, links);
+    placeBackLinks(links);
   });
   const rest = extra.map((c, i) => {
     const p = places[drawn.length + backs.length + i];

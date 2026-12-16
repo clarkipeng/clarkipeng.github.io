@@ -758,9 +758,13 @@ fn cardDir(c: Card, d: vec3f) -> vec3f {
 fn shLocal(ux: vec3f, vy: vec3f, extraZ: f32) -> vec3f {
   return vec3f(dot(ux.xy, -LIGHT_DIR.xy), dot(vy.xy, -LIGHT_DIR.xy), extraZ);
 }
+fn atlasUV(rect: vec4f, un: vec2f) -> vec2f {
+  let halfTex = 0.5 / vec2f(textureDimensions(atlas));
+  return clamp(mix(rect.xy, rect.zw, un), rect.xy + halfTex, rect.zw - halfTex);
+}
 fn sampleAtlas(rect: vec4f, un: vec2f, gx: vec2f, gy: vec2f) -> vec4f {
   let sp = rect.zw - rect.xy;
-  return textureSampleGrad(atlas, samp, mix(rect.xy, rect.zw, un), gx * sp, gy * sp);
+  return textureSampleGrad(atlas, samp, atlasUV(rect, un), gx * sp, gy * sp);
 }
 fn sat3(c: vec3f) -> f32 { return max(max(c.r, c.g), c.b) - min(min(c.r, c.g), c.b); }
 fn stampInkOf(c: vec3f) -> f32 { return clamp((0.91 - dot(c, LUMA)) * 2.25 + max(sat3(c) - 0.07, 0.0) * 1.45, 0.0, 1.0); }
@@ -810,17 +814,24 @@ fn dropPhase(phase: u32, cov: f32) -> bool { return select(cov < 0.005 || cov >=
       return OVO(project3(vec3f(cXY + eX * lp.x + eY * lp.y, shZ)), lp, vec2f(hw, hh), vec2f(0.0, c.imp.w), sl, vec4u(2u, 6u, cid, 30u));
     }
     let seg = min(vi / 6u, ${NS}u); let end = select(0u, 1u, q.y > 0.0);
-    var ly = select(-hh - pad, yh, end == 1u); var lz = 0.0; var th = 0.0; var matY = ly;
+    let foldCover = clamp((-g.noteP[4].x - (hh + yh)) / max(0.25 * (hh + yh), 1.0), 0.0, 1.0);
+    if (seg == 0u && foldCover >= 0.999) { return empty; }
+    var ly = select(-hh - pad, yh, end == 1u); var lz = 0.0; var th = 0.0; var matY = ly; var lpY = ly;
     if (seg > 0u) {
       let idx = seg - 1u + end; let np = g.noteP[idx]; th = np.z;
       matY = yh + (f32(idx) / f32(${NS})) * (hh - yh);
+      lpY = matY;
       ly = yh + np.x; lz = np.y + 0.8 * min(f32(idx) * 0.5, 1.0);
-      if (idx == ${NS}u && end == 1u) { matY += pad; ly += cos(th) * pad; lz += sin(th) * pad; }
+      if (idx == 0u && end == 0u && foldCover > 0.0) {
+        let fp = pad * foldCover;
+        lpY -= fp; matY += 0.6 * foldCover; ly -= cos(th) * fp; lz -= sin(th) * fp;
+      }
+      if (idx == ${NS}u && end == 1u) { matY += pad; lpY += pad; ly += cos(th) * pad; lz += sin(th) * pad; }
     }
-    let lx = q.x * (hw + pad);
+    let lx = q.x * (hw + select(pad, pad - 3.0 * foldCover, seg == 0u));
     let wp = cardWorld(c, vec3f(lx, ly, lz + 0.4));
     let wn = cardDir(c, vec3f(0.0, -sin(th), cos(th)));
-    return OVO(project3(wp), vec2f(lx, matY), vec2f(hw, hh), vec2f(lx / max(2.0 * hw, 1e-3) + 0.5, matY / max(2.0 * hh, 1e-3) + 0.5), wn, vec4u(phase, 6u, cid, 30u));
+    return OVO(project3(wp), vec2f(lx, lpY), vec2f(hw, hh), vec2f(lx / max(2.0 * hw, 1e-3) + 0.5, matY / max(2.0 * hh, 1e-3) + 0.5), wn, vec4u(phase, 6u, cid, 30u));
   }
 
   if (slot >= 128u) {
@@ -883,7 +894,14 @@ fn dropPhase(phase: u32, cov: f32) -> bool { return select(cov < 0.005 || cov >=
 @fragment fn fsObj(v: OVO, @builtin(front_facing) front: bool) -> FOut {
   let phase = v.info.x; let kind = v.info.y; let id = v.info.z; let rad = f32(v.info.w) * 0.1;
   let dev = g.pg.x / max(g.st.z, 1.0);
-  let sd = boxSd(v.lp, v.half, rad);
+  var sdLp = v.lp; var sdHalf = v.half;
+  if (kind == 6u && phase != 2u) {
+    let foldCover = clamp((-g.noteP[4].x - (v.half.y + g.noteH.z)) / max(0.25 * (v.half.y + g.noteH.z), 1.0), 0.0, 1.0);
+    let yLo = mix(-v.half.y, g.noteH.z, foldCover);
+    sdLp.y = v.lp.y - 0.5 * (yLo + v.half.y);
+    sdHalf.y = 0.5 * (v.half.y - yLo);
+  }
+  let sd = boxSd(sdLp, sdHalf, rad);
   let fw = max(fwidth(sd), 1.0 / max(dev, 1.0));
   let fwLp = max(vec2f(fwidth(v.lp.x), fwidth(v.lp.y)), vec2f(0.35));
   let uGradX = dpdx(v.uv); let uGradY = dpdy(v.uv);
@@ -1123,8 +1141,8 @@ fn dropPhase(phase: u32, cov: f32) -> bool { return select(cov < 0.005 || cov >=
       slopeV -= fiberV * baseTooth * mix(0.93, 0.98, tonerSeal);
       let stillRelief = 1.0 - vidMix;
       if (figInk > 0.05 && stillRelief > 0.01) {
-        let cU = textureSampleLevel(atlas, samp, mix(rectUV.xy, rectUV.zw, min(un + vec2f(uStep, 0.0), vec2f(1.0))), 0.0).rgb;
-        let cV = textureSampleLevel(atlas, samp, mix(rectUV.xy, rectUV.zw, min(un + vec2f(0.0, vStep), vec2f(1.0))), 0.0).rgb;
+        let cU = textureSampleLevel(atlas, samp, atlasUV(rectUV, un + vec2f(uStep, 0.0)), 0.0).rgb;
+        let cV = textureSampleLevel(atlas, samp, atlasUV(rectUV, un + vec2f(0.0, vStep)), 0.0).rgb;
         let inkU = clamp((0.93 - dot(cU, LUMA)) * 2.2 + sat3(cU) * 1.85, 0.0, 1.0);
         let inkV = clamp((0.93 - dot(cV, LUMA)) * 2.2 + sat3(cV) * 1.85, 0.0, 1.0);
         // Subtle +14 um convex melted styrene-acrylate toner bead + microscopic fuser-roller polymer orange-peel
@@ -1175,8 +1193,8 @@ fn dropPhase(phase: u32, cov: f32) -> bool { return select(cov < 0.005 || cov >=
         let inEngrave = smoothstep(0.45, 1.4, -sdStamp);
         let stampInk = stampInkOf(cc) * inEngrave;
         if (inEngrave > 0.01) {
-          let inkU = stampInkOf(textureSampleLevel(atlas, samp, mix(c.buv.xy, c.buv.zw, min(un + vec2f(uStep, 0.0), vec2f(1.0))), 0.0).rgb) * inEngrave;
-          let inkV = stampInkOf(textureSampleLevel(atlas, samp, mix(c.buv.xy, c.buv.zw, min(un + vec2f(0.0, vStep), vec2f(1.0))), 0.0).rgb) * inEngrave;
+          let inkU = stampInkOf(textureSampleLevel(atlas, samp, atlasUV(c.buv, un + vec2f(uStep, 0.0)), 0.0).rgb) * inEngrave;
+          let inkV = stampInkOf(textureSampleLevel(atlas, samp, atlasUV(c.buv, un + vec2f(0.0, vStep)), 0.0).rgb) * inEngrave;
           // +28 um TALLEST raised linseed-oil intaglio ridges (seals over rag fibers, steep convex flanks + debossed valley AO)
           let inkSeal = smoothstep(0.10, 0.55, stampInk);
           stU += (clamp(stampInk - inkU, -0.50, 0.50) * 0.98 - fiberU * baseTooth * 0.86 * inkSeal) * grazingFade;
@@ -1209,7 +1227,7 @@ fn dropPhase(phase: u32, cov: f32) -> bool { return select(cov < 0.005 || cov >=
       }
     }
     // Sticky-note back repositionable acrylic adhesive strip: seals rough wood-pulp into smooth tacky polymer satin
-    if (isNote && !front && v.lp.y <= g.noteH.z) {
+    if (isNote && !front && v.lp.y <= g.noteH.z - 2.5) {
       slopeU -= fiberU * baseTooth * 0.82;
       slopeV -= fiberV * baseTooth * 0.82;
       gloss = 0.25;
@@ -1221,8 +1239,8 @@ fn dropPhase(phase: u32, cov: f32) -> bool { return select(cov < 0.005 || cov >=
       isNote
     ) * innerMask;
     if (textInk > 0.02) {
-      let lumU = dot(textureSampleLevel(atlas, samp, mix(rectUV.xy, rectUV.zw, min(un + vec2f(uStep, 0.0), vec2f(1.0))), 0.0).rgb, LUMA);
-      let lumV = dot(textureSampleLevel(atlas, samp, mix(rectUV.xy, rectUV.zw, min(un + vec2f(0.0, vStep), vec2f(1.0))), 0.0).rgb, LUMA);
+      let lumU = dot(textureSampleLevel(atlas, samp, atlasUV(rectUV, un + vec2f(uStep, 0.0)), 0.0).rgb, LUMA);
+      let lumV = dot(textureSampleLevel(atlas, samp, atlasUV(rectUV, un + vec2f(0.0, vStep)), 0.0).rgb, LUMA);
       let inkU = select(clamp((0.855 - lumU) * 2.6, 0.0, 1.0), clamp((0.66 - lumU) * 2.5, 0.0, 1.0), isNote);
       let inkV = select(clamp((0.855 - lumV) * 2.6, 0.0, 1.0), clamp((0.66 - lumV) * 2.5, 0.0, 1.0), isNote);
       let inkW = smoothstep(0.05, 0.48, textInk);

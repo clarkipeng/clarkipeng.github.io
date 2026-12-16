@@ -14,6 +14,36 @@ export function obb(s: Pick<Card, 'x' | 'y' | 'w' | 'h' | 'rot'>, x = s.x, y = s
 
 export const reach = (r: Obb, n: number[]) => r.hw * Math.abs(dot2(r.u, n)) + r.hh * Math.abs(dot2(r.v, n));
 
+// For a hand-placed card, the closest clear position is either its original slot or
+// flush with one or two obstacle edges. Only do this search when laying out a page.
+export function fitSlot(s: Card, boxes: Edges[], fold: number): [number, number] {
+  const { w, h, k } = currentDesk().view, x0 = s.region * w, pad = 12 * k;
+  const r = obb(s);
+  r.hh += fold / 2;
+  const dx = r.v[0] * fold / 2, dy = r.v[1] * fold / 2;
+  const ex = reach(r, [1, 0]), ey = reach(r, [0, 1]);
+  const x = clamp(s.x - dx, x0 + ex + pad, x0 + w - ex - pad);
+  const y = clamp(s.y - dy, ey + pad, h - ey - pad);
+  let bx = x, by = y, overlap = Infinity, distance = Infinity;
+  const xs = [x, ...boxes.flatMap(b => [b.l - ex, b.r + ex])];
+  const ys = [y, ...boxes.flatMap(b => [b.t - ey, b.b + ey])];
+  for (const px of xs) for (const py of ys) {
+    if (px < x0 + ex + pad || px > x0 + w - ex - pad || py < ey + pad || py > h - ey - pad) continue;
+    const d = (px - x) ** 2 + (py - y) ** 2;
+    if (!overlap && d >= distance) continue;
+    let area = 0;
+    for (const b of boxes) {
+      area += Math.max(0, Math.min(px + ex, b.r) - Math.max(px - ex, b.l))
+        * Math.max(0, Math.min(py + ey, b.b) - Math.max(py - ey, b.t));
+    }
+    if (area < overlap || (area === overlap && d < distance)) {
+      bx = px; by = py; overlap = area; distance = d;
+    }
+  }
+  boxes.push({ l: bx - ex - pad, r: bx + ex + pad, t: by - ey - pad, b: by + ey + pad });
+  return [bx + dx, by + dy];
+}
+
 export function cornerBox(x0: number, p?: number): Edges {
   const desk = currentDesk(), pad = p ?? 10 * desk.view.k;
   const c = ((2 * (CORNER.size + CORNER.lift) - Math.PI * desk.DOOR.R) * desk.view.k) / Math.SQRT2 + pad;
@@ -23,9 +53,7 @@ export function cornerBox(x0: number, p?: number): Edges {
 // Boxes no resting card should cover (desk px): name, tagline, links, folded page corner, and card box.
 export function keepOut(x0: number): Edges[] {
   const desk = currentDesk(), p = 10 * desk.view.k;
-  const out = [desk.nameEl, desk.taglineEl].map((el) => ({ l: el.offsetLeft, t: el.offsetTop, r: el.offsetLeft + el.offsetWidth, b: el.offsetTop + el.offsetHeight }));
-  const lb = desk.linksEl.getBoundingClientRect();
-  out.push({ l: x0 + lb.left, t: lb.top, r: x0 + lb.right, b: lb.bottom });
+  const out = [desk.nameEl, desk.taglineEl, desk.linksEl].map((el) => ({ l: el.offsetLeft, t: el.offsetTop, r: el.offsetLeft + el.offsetWidth, b: el.offsetTop + el.offsetHeight }));
   out.push(cornerBox(x0, 0));
   const d = desk.dealing && !desk.view.phone ? desk.pageDeck(Math.round(x0 / desk.view.w)) : null;
   if (d) { const sy = d.spotY ?? d.y, r = obb(d, d.spot, sy), ex = reach(r, [1, 0]), ey = reach(r, [0, 1]); out.push({ l: d.spot - ex, r: d.spot + ex, t: sy - ey, b: sy + ey }); }

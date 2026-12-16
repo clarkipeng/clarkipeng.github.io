@@ -10,24 +10,25 @@ html:has(#desk) { --paper: #f3f1ea; --stock: #fffdf8; --film: #fbf8f0; --note: #
 #desk :focus-visible { outline: 2px solid var(--ink-deep); outline-offset: 3px; }
 html:has(#desk) body { min-height: 100%; overflow-x: hidden; }
 html:has(#desk.desk) body { height: 100%; overflow: hidden; }
+/* Keep the translated second page out of the document's scroll bounds. The canvas is fixed. */
+#desk.desk { position: fixed; inset: 0; overflow: clip; }
 #desk #field { position: fixed; left: 0; top: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
 #desk.phone #field { position: absolute; }
 #desk #page { position: relative; will-change: transform; }
 #desk #page, #desk #field { transition: opacity var(--t-settle) var(--ease-out); }
 #desk:not(.ready) :is(#page, #field) { opacity: 0; }
 
-#desk .name { position: absolute; margin: 0; font: 800 64px/1 Inter, sans-serif; font-optical-sizing: auto; letter-spacing: -0.03em; color: #1e2228; white-space: nowrap; }
-#desk .tagline { position: absolute; max-width: 400px; font-size: 16px; line-height: 1.5; color: var(--text-2); }
+#desk .name { position: absolute; margin: 0; font: 750 64px/1 Inter, sans-serif; font-optical-sizing: auto; letter-spacing: -0.02em; color: #1e2228; white-space: nowrap; }
+#desk .tagline { position: absolute; max-width: 400px; font-size: 16px; line-height: 1.5; text-wrap: balance; color: var(--text-2); }
 #desk.gpu :is(.name, .tagline) { clip-path: inset(50%); }
-#desk .links { position: fixed; right: 19px; top: 14px; display: flex; gap: 4px; color: var(--text-2); }
-#desk .links a { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 6px; opacity: .85; transition: color var(--t-quick) var(--ease-out), opacity var(--t-quick) var(--ease-out); }
-#desk .links svg { display: block; width: 18px; height: 18px; }
-#desk .links a:hover, #desk .links a:focus-visible { opacity: 1; color: var(--brand); }
-#desk .links .i-gh { --brand: #181717; } #desk .links .i-scholar { --brand: #4285f4; } #desk .links .i-linkedin { --brand: #0a66c2; }
-#desk .links .i-x { --brand: #000; } #desk .links .i-kaggle { --brand: #0b88c2; } #desk .links .i-resume { --brand: #5c5f4a; }
-#desk.night .links :is(.i-gh, .i-x) { --brand: #ffffff; }
-#desk.night .links .i-resume { --brand: #d8ddb4; }
-#desk.night .back a:hover, #desk.night .back a:focus-visible { background: #c8cda02e; }
+#desk .links { --target: 36px; --icon: 18px; position: fixed; right: 20px; top: 14px; display: flex; color: var(--text-2); }
+#desk .links a { display: flex; align-items: center; justify-content: center; width: var(--target); height: var(--target); border-radius: 5px; text-decoration: none; outline-offset: -2px; outline-color: currentColor; }
+#desk .links svg { width: var(--icon); height: var(--icon); transition: translate var(--t-quick) var(--ease-out); }
+#desk .links .i-resume { flex: none; width: auto; gap: 4px; padding: 0 6px; font-size: 14px; font-weight: 550; letter-spacing: -.02em; }
+#desk .i-resume::before { content: ''; width: 1px; height: 16px; margin-right: 8px; background: currentColor; opacity: .35; }
+#desk .links .i-resume svg { width: 13px; height: 13px; }
+#desk .links a:is(:hover, :focus-visible) svg { translate: 0 -2px; }
+#desk .links .i-resume:is(:hover, :focus-visible) svg { translate: 2px -2px; }
 
 /* Sources: invisible accessible hit targets & 3D-projected link overlays; WebGPU draws every card. */
 #desk .sources { list-style: none; padding: 0; }
@@ -61,15 +62,21 @@ html:has(#desk.desk) body { height: 100%; overflow: hidden; }
 #desk .src.flying { pointer-events: none; }
 #desk .src:is(.turning, .flying) .hit:focus-visible { outline-color: transparent; }
 #desk .live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-#desk .back a { position: absolute; pointer-events: auto; color: transparent; text-decoration: none; border-radius: 2px; outline-offset: 1px; transition: background-color var(--t-quick) var(--ease-out); }
-#desk .back a:hover, #desk .back a:focus-visible { background: #5c5f4a1f; }
+#desk .back a { position: absolute; pointer-events: auto; color: transparent; text-decoration: none; border-radius: 5px; outline-offset: -1px; outline-color: var(--text-2); }
+/* Retrace the atlas's pen stroke on the same projected plane. The hit area never moves. */
+#desk .back svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; fill: none; stroke: var(--text-2); stroke-width: 3; stroke-linecap: round;
+  stroke-dasharray: 1; stroke-dashoffset: 1; opacity: 0; transition: stroke-dashoffset var(--t-quick) var(--ease-out), opacity var(--t-quick); }
+#desk .back a:is(:hover, :focus-visible, :active) svg { stroke-dashoffset: 0; opacity: 1; }
 #desk .src.flipped .back { visibility: visible; }
 #desk .src[inert] .back { visibility: hidden; pointer-events: none; }
 
 #desk.unsupported #field, #desk.unsupported .sources, #desk.unsupported .door, #desk.unsupported .region-label { display: none; }
 #desk .unsupported-msg { position: absolute; font-size: 14px; color: var(--muted); margin: 0; }
 
-@media (max-width: 699px) {
-  #desk .links { position: absolute; right: auto; flex-wrap: wrap; gap: 4px; margin-left: -7px; }
-  #desk .hit { cursor: pointer; touch-action: manipulation; }
+#desk.phone .links { --target: 44px; --icon: 20px; position: absolute; right: auto; flex-wrap: wrap; max-width: calc(100% - 24px); margin-left: calc((var(--icon) - var(--target)) / 2); }
+#desk.phone .hit { cursor: pointer; touch-action: manipulation; }
+
+/* Even a near-zero transition on inherited visibility can leave links hidden on the next Tab. */
+@media (prefers-reduced-motion: reduce) {
+  #desk * { transition-property: none; }
 }

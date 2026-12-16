@@ -6,6 +6,7 @@ import type { Mark, TallySurface } from './tally.ts';
 import type { Print } from './stamp.ts';
 import { type Motion, REST, setMotion, unstow } from './motion.ts';
 import { EYE_F, depthScale, project } from './camera.ts';
+import { fitSlot, keepOut } from './bounds.ts';
 
 // ---------- types ----------
 
@@ -35,7 +36,7 @@ export interface Card {
   backLinks: HTMLAnchorElement[] | null; flip: number; flipTo: number; face: number; deck: Card | null;
   frame: number[]; baseFrame: number[]; focus: number[] | null; contain: boolean;
   slot: { x: number; y: number; w: number; r: number } | null; baseW: number; order: number; more: boolean; lid: boolean;
-  overflow: boolean; shape: number;
+  overflow: boolean; shape: number; landing?: [number, number];
   x: number; y: number; w: number; h: number; rot: number; home: number; lift: number;
   hover: number; hoverOn: boolean; z: number; readonly motion: Motion; // written only by motion.ts
   rel: number;
@@ -113,10 +114,13 @@ const sources = [...desk.root.querySelectorAll<HTMLElement>('.src')].map((el, id
     overflow: !d.slot && !el.classList.contains('deck'), shape: +(d.shape || 1.5), // width / height: every card keeps its own shape, its longest side at the shared cap
     x: 0, y: 0, w: 0, h: 0, rot: sr, home: sr, lift: 0,
     hover: 0, hoverOn: false, z: id, motion: REST,
-    rel: 1e3, dev: 0, squash: 0, squashV: 0, lidT: 0, outFor: 0, pile: [], dirty: false, gatherAsk: false, drawAsk: null,
+    rel: 1e3, dev: desk.reduced ? 1 : 0, squash: 0, squashV: 0, lidT: 0, outFor: 0, pile: [], dirty: false, gatherAsk: false, drawAsk: null,
   } as unknown as Card; // the rest: see Card
 });
-desk.view = { w: innerWidth, h: innerHeight, phone: innerWidth < PHONE, k: 1, docH: innerHeight, dpr: 1 };
+// A landscape phone can be wide enough for the desk but too short for the smallest deal.
+const minDeskScale = 0.62;
+const scrollLayout = (w: number, h: number) => w < PHONE || h < REF_H * minDeskScale;
+desk.view = { w: innerWidth, h: innerHeight, phone: scrollLayout(innerWidth, innerHeight), k: 1, docH: innerHeight, dpr: 1 };
 desk.nameBox = null; // CSS px: { x, baseline, size }
 
 // Card geometry in CSS px. Media rect is where the image (or video) sits.
@@ -154,7 +158,7 @@ function cardBox(s: Card, w: number, h = 0): CardBox {
   if (s.kind === 'deck') return { w, h, media: null }; // the deck's spot (the box's size), or the box's lid
   if (s.kind === 'note') {
     const lines = wrapLines(s.hit.innerText.replace(/\n/g, ' \n '), w - 32, HAND);
-    return { w, h: h || 28 + lines.length * 26.5, media: null, lines }; // the one card size, or (phones) as tall as its words
+    return { w, h: h || STRIP + 28 + lines.length * 26.5, media: null, lines };
   }
   if (s.kind === 'paper') {
     const lines = wrapLines(s.hit.querySelector('b')!.textContent!, w - 39, '600 16px Inter'); // a paper card has its title and venue
@@ -197,8 +201,8 @@ function pileSizes() {
 }
 // The note keeps its own shape, one size for both faces: the front's own size when the back's copy fits on it at the
 // shared type scale; otherwise it grows taller.
-function fitCard(s: Card, w: number, loose = false) {
-  const box = cardBox(s, w), need = s.backEl ? desk.backLayout(s, box, loose).need : 0;
+function fitCard(s: Card, w: number) {
+  const box = cardBox(s, w), need = s.backEl ? desk.backLayout(s, box).need : 0;
   return need <= box.h ? box : { ...box, h: need };
 }
 let measureCtx: OffscreenCanvasRenderingContext2D | null = null;
@@ -220,20 +224,20 @@ function layout() {
   desk.endFlights(); // a new layout puts every card in its place
   for (const s of sources) s.frame = s.focus ?? s.baseFrame;
   const vw = document.documentElement.clientWidth, vh = innerHeight;
-  const phone = vw < PHONE;
+  const phone = scrollLayout(vw, vh);
   body.classList.toggle('phone', phone);
   body.classList.toggle('desk', !phone);
   desk.view = { ...desk.view, w: vw, h: vh, phone };
   desk.page = desk.dest = phone ? 0 : desk.regionFromUrl();
   if (!phone) {
-    const k = clamp(Math.min(vw / REF_W, vh / REF_H), 0.62, 1.35);
+    const k = clamp(Math.min(vw / REF_W, vh / REF_H), minDeskScale, 1.35);
     desk.view.k = k; desk.view.docH = vh;
     desk.nameBox = { x: 54 * k, baseline: 46 * k + 60 * k * 0.8, size: 60 * k };
     // Sizes are set at full scale (design px); a smaller card scale shows every card that much smaller, the same in a
     // deck and on the desk, and keeps the layout's composition (slots are fractions of the desk).
     const c = clamp(T.cardScale, 0.6, 1);
     desk.TS = 1; // the sizes are the full-scale ones
-    const fixed = new Map(sources.filter((s) => !capped(s) && s.kind !== 'deck').map((s) => [s, fitCard(s, Math.round((s.slot?.w ?? s.baseW) / c), true)])); // the note: its own small size on every window, so its words wrap the same and it stays nearly square
+    const fixed = new Map(sources.filter((s) => !capped(s) && s.kind !== 'deck').map((s) => [s, fitCard(s, Math.round((s.slot?.w ?? s.baseW) / c))]));
     desk.TS = Math.max(1, 12 / (TOK.fs * c)); desk.view.cs = c;
     // The longest side (design px) scales with the desk like the layout, but never below the smallest at which every back fits.
     const fitsAt = (cp: number) => sources.every((s) => !capped(s) || !s.backEl || ((b: CardBox) => desk.backLayout(s, b).need <= b.h)(cardBox(s, ...cappedDims(s, cp))));
@@ -243,6 +247,7 @@ function layout() {
     pileSizes();
     for (const s of sources) {
       if (s.kind === 'deck') { const box = cardBox(s, ...boxSize(s)); Object.assign(s, box, { k: c, w: box.w * c, h: box.h * c }); }
+      s.landing = undefined;
       if (s.slot) { [s.x, s.y, s.rot] = desk.homeOf(s); s.home = s.rot; } // cards without a slot wait on their deck
     }
     desk.placeDecks();
@@ -257,12 +262,12 @@ function layout() {
         s.el.inert = false;
       }
     }
-    const pad = 22;
+    const full = Math.min(vw - 32, 380);
+    const pad = (vw - full) / 2 + 6;
     desk.view.labelY = 0;
     desk.nameBox = { x: pad, baseline: 30 + 44 * 0.8, size: 44 };
     let y = 0;
-    const full = Math.min(vw - 32, 380);
-    desk.TS = 1; desk.view.cs = 1; for (const s of sources) s.k = 1; // phones show cards at full size, the cap the column's width
+    desk.TS = 14 / TOK.fs; desk.view.cs = 1; for (const s of sources) s.k = 1; // phones show cards at full size, the cap the column's width
     for (const s of sources) if (capped(s)) Object.assign(s, cardBox(s, ...cappedDims(s, full)));
     pileSizes();
     for (const s of sources) if (s.kind === 'deck') Object.assign(s, cardBox(s, ...boxSize(s))); // phones scroll to research: no decks
@@ -274,7 +279,12 @@ function layout() {
       if (!capped(s)) Object.assign(s, fitCard(s, w));
       s.rot = s.home = (s.slot?.r ?? 0) * 0.7;
       s.px = vw / 2 + (i % 2 ? 1 : -1) * Math.min(14, (vw - w) / 4);
-      if (hinged(s)) y += Math.max(0, s.h - 2 * STRIP - 16); // turned over, the note lies above its strip: leave it room
+      if (hinged(s)) {
+        // The note turns up over its strip. Reserve that space in the column and when scrolling it into view.
+        const fold = s.h - 2 * STRIP;
+        y += Math.max(0, fold - 16);
+        s.el.style.scrollMarginTop = fold + 'px';
+      }
       s.py = y + s.h / 2; y += s.h + 30;
     }
     desk.view.cardsH = y;
@@ -295,6 +305,15 @@ function layout() {
   } else {
     Object.assign(linksEl.style, { left: '', top: '', maxWidth: '' });
     desk.root.querySelector<HTMLElement>('#page')!.style.height = '';
+    for (const region of [0, 1]) {
+      const boxes = keepOut(region * vw);
+      for (const s of sources) if (s.featured && s.region === region) {
+        if (hinged(s)) s.el.style.scrollMarginTop = '';
+        // Reserve both sides of the hinge so the unfolded note keeps its links accessible.
+        s.landing = fitSlot(s, boxes, hinged(s) ? s.h - 2 * STRIP * s.k : 0);
+        if (!s.deck) [s.x, s.y] = s.landing;
+      }
+    }
   }
   // Without the deal (no WebGPU, reduced motion) a card that would wait on its deck lies in the best free spot instead,
   // found once everything else (cards, name, tagline, links, corner) is in its final place on this layout.
@@ -332,11 +351,13 @@ function placeDom(s: Card) {
   if (s.ts !== desk.TS) { s.ts = desk.TS; s.el.style.setProperty('--ts', String(desk.TS)); }
   if (s.domZ !== zi) { s.domZ = zi; s.el.style.zIndex = String(zi); }
   const gpu3D = !!desk.gpu && !desk.view.phone && !s.more;
-  if (hinged(s) && s.backEl) placeFold(s, gpu3D);
-  const noteCh = hinged(s) && s.ch;
+  const noteCh = hinged(s) && !!s.ch;
   const Ld = Math.max(1, h - STRIP);
   const noteOpen3D = gpu3D && noteCh && !!s.flipTo && s.ch!.x[2 * s.ch!.n] < -0.5 * Ld;
-  if (gpu3D && (!noteCh || noteOpen3D) && desk.bodyPose(s, DOM_POS, DOM_ROT)) {
+  const projected = gpu3D && (!noteCh || noteOpen3D) && desk.bodyPose(s, DOM_POS, DOM_ROT);
+  // Reduced motion draws with WebGPU but has no rigid body to project. The fold then moves within the DOM card.
+  if (hinged(s) && s.backEl) placeFold(s, projected);
+  if (projected) {
     const ox = s.region * desk.view.w, px = DOM_POS[0] - ox, py = DOM_POS[1], pz = Math.min(DOM_POS[2], 1200);
     const [eyeX, eyeY] = desk.eyeOf(), hd = Math.max(0.4, desk.T.cardThick * desk.view.k);
     const hw = (s.w / 2) * sc0, hh = (s.h / 2) * sc0;

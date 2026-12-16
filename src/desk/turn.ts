@@ -33,6 +33,7 @@ const inertFor = (s: Card, region: number) => !desk.view.phone && (s.region !== 
 const syncInert = () => { for (const s of sources) { const v = inertFor(s, desk.page); if (s.el.inert !== v) s.el.inert = v; } };
 const setInert = (region: number) => {
   for (const s of sources) s.el.inert = inertFor(s, region);
+  linksEl.inert = !desk.view.phone && region !== 0;
   doorEl.setAttribute('aria-label', region ? 'Back to the desk' : 'Go to research');
 };
 function placePage() { pageEl.style.transform = desk.view.phone ? '' : `translate3d(${(-cam.x).toFixed(2)}px, 0, 0)`; }
