@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Smoke } from '../components/Smoke';
+import { Smoke, type Brush } from '../components/Smoke';
 import { imagenetImages, getRandomImagenetImage } from '../data/imagenetImages';
 import { useTheme } from '../context/ThemeContext';
 
@@ -11,7 +11,7 @@ const SmokePage = () => {
     // Start with the first item (intro text)
     const [currentItem, setCurrentItem] = useState(() => imagenetImages[0]);
     // Persist brush mode across image changes
-    const [brushMode, setBrushMode] = useState<'vel' | 'smoke' | 'havoc'>('vel');
+    const [brushMode, setBrushMode] = useState<Brush>('vel');
 
     // Redirect to home if not in dark mode
     useEffect(() => {
@@ -43,7 +43,7 @@ const SmokePage = () => {
                 config={{
                     smokeDiffusion: 0.00
                 }}
-                style={{ width: '100%', height: 'calc(100vh - 100px)' }}
+                style={{ width: '100%', height: 'calc(100dvh - 7rem)' }}
             />
         </div>
     );

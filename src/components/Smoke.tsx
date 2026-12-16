@@ -1,4 +1,8 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { ArrowRight } from 'lucide-react';
+
+const brushes = { vel: 'Push', smoke: 'Draw', havoc: 'Scatter' } as const;
+export type Brush = keyof typeof brushes;
 
 interface FluidConfig {
     velocityDecay?: number;
@@ -16,8 +20,8 @@ interface SmokeProps {
     showUI?: boolean;
     initialImage?: string;
     initialCaption?: string;
-    brushMode: 'vel' | 'smoke' | 'havoc';
-    onBrushModeChange: (mode: 'vel' | 'smoke' | 'havoc') => void;
+    brushMode: Brush;
+    onBrushModeChange: (mode: Brush) => void;
     config?: FluidConfig;
 }
 
@@ -44,6 +48,7 @@ export const Smoke = ({
     onBrushModeChange,
     config = {}
 }: SmokeProps) => {
+    const containerRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
 
     // Interaction state
@@ -67,7 +72,7 @@ export const Smoke = ({
     }, [brushMode]);
 
     const changeBrushMode = (e: React.ChangeEvent<HTMLSelectElement>) => {
-        const val = e.target.value as 'vel' | 'smoke' | 'havoc';
+        const val = e.target.value as Brush;
         onBrushModeChange(val);
     };
     const [gridLines, setGridLines] = useState(false);
@@ -114,18 +119,14 @@ export const Smoke = ({
     const BUOYANCY_FACTOR_TEMP = 0.5;
     const BUOYANCY_FACTOR_SMOKE = 0.0;//0.002;
 
-    // Dynamic grid state
-    const targetWidth = width || window.innerWidth;
-    const targetHeight = height || window.innerHeight;
-    const calcCellSize = Math.floor(Math.min(targetWidth, targetHeight) / MINRES);
-
-    const initialGridDimensions = {
-        cols: Math.ceil(targetWidth / calcCellSize),
-        rows: Math.ceil(targetHeight / calcCellSize),
-        cellSize: calcCellSize,
-    };
-    const gridSizeRef = useRef(initialGridDimensions);
-    const [gridDimensions, setGridDimensions] = useState(initialGridDimensions);
+    // Measure the actual space between the header and controls, in simulation cells.
+    const gridSizeRef = useRef({ cols: 0, rows: 0, cellSize: 1 });
+    const gridBounds = useCallback(() => {
+        const { clientWidth: w, clientHeight: h } = containerRef.current!;
+        const size = Math.max(1, Math.floor(Math.min(w, h) / MINRES));
+        gridSizeRef.current.cellSize = size;
+        return { cols: Math.floor(w / size), rows: Math.floor(h / size) };
+    }, []);
 
     const boardRef = useRef<SmokeCell[][]>([]);
     const velocityXRef = useRef<number[][]>([]);
@@ -134,7 +135,7 @@ export const Smoke = ({
     const tempVelocityYRef = useRef<number[][]>([]);
     const tempSmokeRef = useRef<SmokeColor[][]>([]);
 
-    const initGrid = (cols: number, rows: number) => {
+    const initGrid = useCallback((cols: number, rows: number) => {
         gridSizeRef.current.cols = cols;
         gridSizeRef.current.rows = rows;
 
@@ -161,8 +162,7 @@ export const Smoke = ({
             canvasRef.current.width = cols * gridSizeRef.current.cellSize;
             canvasRef.current.height = rows * gridSizeRef.current.cellSize;
         }
-        setGridDimensions({ cols, rows, cellSize: gridSizeRef.current.cellSize });
-    };
+    }, []);
 
     const randomize = () => {
         const board = boardRef.current;
@@ -179,27 +179,9 @@ export const Smoke = ({
         }
     };
 
-    // Initial init & Resize
-    useEffect(() => {
-        if (width && height) {
-            const sz = Math.floor(Math.min(width, height) / MINRES);
-            gridSizeRef.current.cellSize = sz;
-            const c = Math.ceil(width / sz);
-            const r = Math.ceil(height / sz);
-            initGrid(c, r);
-        } else {
-            initGrid(gridSizeRef.current.cols, gridSizeRef.current.rows);
-        }
-    }, [width, height]);
-
     // Shared image loading logic (with optional caption rendered as smoke text)
-    const loadImageToGrid = (img: HTMLImageElement, caption?: string) => {
-        const containerW = width || window.innerWidth;
-        const containerH = height || window.innerHeight;
-        const cs = gridSizeRef.current.cellSize;
-        const maxCols = Math.floor(containerW / cs);
-        const maxRows = Math.floor(containerH / cs);
-
+    const loadImageToGrid = useCallback((img: HTMLImageElement, caption?: string) => {
+        const { cols: maxCols, rows: maxRows } = gridBounds();
         let w = img.width, h = img.height;
         const scale = Math.min(maxCols / w, maxRows / h);
         w = Math.floor(w * scale);
@@ -216,12 +198,11 @@ export const Smoke = ({
             // Draw caption text on top of image
             if (caption) {
                 ctx.fillStyle = '#fff';
-                ctx.strokeStyle = '#ffffffff';
-                ctx.lineWidth = 0;
                 ctx.textAlign = 'center';
                 ctx.textBaseline = 'bottom';
-                ctx.font = `20px "Inter"`;
-                ctx.strokeText(caption, w / 2, h - 10);
+                ctx.font = '600 16px Inter';
+                const size = Math.min(16, 16 * (w - 12) / ctx.measureText(caption).width);
+                ctx.font = `600 ${size}px Inter`;
                 ctx.fillText(caption, w / 2, h - 10);
             }
 
@@ -236,7 +217,7 @@ export const Smoke = ({
                 }
             }
         }
-    };
+    }, [gridBounds, initGrid]);
 
     const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
@@ -247,16 +228,8 @@ export const Smoke = ({
     };
 
     // Render text to grid as smoke
-    const loadTextToGrid = (text: string) => {
-        const containerW = width || window.innerWidth;
-        const containerH = height || window.innerHeight;
-        const cs = gridSizeRef.current.cellSize;
-        const maxCols = Math.floor(containerW / cs);
-        const maxRows = Math.floor(containerH / cs);
-
-        // Use fixed grid dimensions for text
-        const w = maxCols;
-        const h = maxRows;
+    const loadTextToGrid = useCallback((text: string) => {
+        const { cols: w, rows: h } = gridBounds();
         initGrid(w, h);
 
         const offscreen = document.createElement('canvas');
@@ -271,8 +244,16 @@ export const Smoke = ({
             ctx.fillStyle = '#fff';
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
-            ctx.font = `14px "Inter"`;
-            ctx.fillText(text, w / 2, h / 2);
+            // Keep whole words clear of the theme switch at mid-right.
+            ctx.font = '500 14px Inter';
+            const lines: string[] = [];
+            const limit = w - 2 * Math.ceil(60 / gridSizeRef.current.cellSize);
+            for (const word of text.split(' ')) {
+                const line = lines.at(-1);
+                if (line && ctx.measureText(line + ' ' + word).width <= limit) lines[lines.length - 1] += ' ' + word;
+                else lines.push(word);
+            }
+            lines.forEach((line, i) => ctx.fillText(line, w / 2, h / 2 + (i - (lines.length - 1) / 2) * 20, limit));
 
             const data = ctx.getImageData(0, 0, w, h).data;
             const board = boardRef.current;
@@ -282,27 +263,39 @@ export const Smoke = ({
                         const idx = (j * w + i) * 4;
                         const brightness = data[idx];
                         if (brightness > 50) {
-                            board[i][j].smoke = { r: 255, g: 255, b: 255, t: SMOKE_TEMP };
+                            board[i][j].smoke = { r: brightness, g: brightness, b: brightness, t: SMOKE_TEMP };
                             board[i][j].isSolid = true;
                         }
                     }
                 }
             }
         }
-    };
+    }, [gridBounds, initGrid]);
 
     useEffect(() => {
-        if (initialImage) {
-            // Load image with optional caption overlay
-            const img = new Image();
+        const container = containerRef.current!;
+        const img = initialImage ? new Image() : null;
+        const resize = () => {
+            if (container.clientWidth < MINRES || container.clientHeight < MINRES) return;
+            if (img?.naturalWidth) loadImageToGrid(img, initialCaption);
+            else if (!img && initialCaption) loadTextToGrid(initialCaption);
+            else {
+                const { cols, rows } = gridBounds();
+                initGrid(cols, rows);
+            }
+        };
+        if (img && initialImage) {
             img.crossOrigin = 'anonymous';
-            img.onload = () => loadImageToGrid(img, initialCaption);
+            img.onload = resize;
             img.src = initialImage;
-        } else if (initialCaption) {
-            // Text-only mode (no image)
-            loadTextToGrid(initialCaption);
         }
-    }, [initialImage, initialCaption]);
+        const observer = new ResizeObserver(resize);
+        observer.observe(container);
+        return () => {
+            observer.disconnect();
+            if (img) img.onload = null;
+        };
+    }, [initialImage, initialCaption, loadImageToGrid, loadTextToGrid, gridBounds, initGrid]);
 
     // Shared helper: interpolate velocityX at position (x, y) in cell units
     // velocityX[i][j] is at (i + 0.5, j)
@@ -379,10 +372,13 @@ export const Smoke = ({
     };
 
     // Interaction Handlers
-    const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+        if (!e.isPrimary || e.button !== 0) return;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        isMouseOverRef.current = true;
         isMouseDownRef.current = true;
         const rect = canvasRef.current!.getBoundingClientRect();
-        lastMousePosRef.current = {
+        hoverPosRef.current = lastMousePosRef.current = {
             x: e.clientX - rect.left,
             y: e.clientY - rect.top
         };
@@ -451,8 +447,8 @@ export const Smoke = ({
         }
     };
 
-    const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-        if (!canvasRef.current) return;
+    const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+        if (!e.isPrimary || !canvasRef.current) return;
 
         const rect = canvasRef.current.getBoundingClientRect();
         const x = e.clientX - rect.left;
@@ -496,7 +492,7 @@ export const Smoke = ({
 
             // Don't run physics until board is initialized
             if (!board || board.length === 0 || !velocityX.length || !velocityY.length) {
-                requestAnimationFrame(physics);
+                animationId = requestAnimationFrame(physics);
                 return;
             }
 
@@ -509,7 +505,7 @@ export const Smoke = ({
             const diffuse_rate = Math.max(0, Math.min(1, smokeDiffusionRateRef.current * dt));
 
             if (dt <= 0) {
-                requestAnimationFrame(physics);
+                animationId = requestAnimationFrame(physics);
                 return;
             }
 
@@ -626,6 +622,8 @@ export const Smoke = ({
                         laplacian.t += newSmoke[i][j + 1].t;
                         tot++;
                     }
+                    // A letter can enclose a single cell with no fluid neighbors.
+                    if (!tot) continue;
                     cell.smoke = {
                         r: newSmoke[i][j].r + (laplacian.r / tot - newSmoke[i][j].r) * diffuse_rate,
                         g: newSmoke[i][j].g + (laplacian.g / tot - newSmoke[i][j].g) * diffuse_rate,
@@ -682,7 +680,9 @@ export const Smoke = ({
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
 
+        let animId: number;
         const render = () => {
+            animId = requestAnimationFrame(render);
             const cols = gridSizeRef.current.cols;
             const rows = gridSizeRef.current.rows;
             const cellSize = gridSizeRef.current.cellSize;
@@ -691,7 +691,7 @@ export const Smoke = ({
             const board = boardRef.current;
             const mode = renderModeRef.current;
 
-            // Create or reuse ImageData
+            if (!cols || !rows) return;
             const imageData = ctx.createImageData(pixelWidth, pixelHeight);
             const data = imageData.data;
 
@@ -715,7 +715,7 @@ export const Smoke = ({
                     const cell = board[i][j];
                     let r = bgR, g = bgG, b = bgB;
 
-                    if (!cell.isSolid) {
+                    if (!cell.isSolid || mode === 'smoke') {
                         const cx = (up_i + 0.5) / UPSCALE;
                         const cy = (up_j + 0.5) / UPSCALE;
 
@@ -804,15 +804,15 @@ export const Smoke = ({
                 }
             }
 
-            requestAnimationFrame(render);
         };
 
-        const animId = requestAnimationFrame(render);
+        animId = requestAnimationFrame(render);
         return () => cancelAnimationFrame(animId);
-    }, []);
+    }, [backgroundColor]);
 
     return (
         <div
+            ref={containerRef}
             className={className}
             style={{
                 width: width || '100vw',
@@ -826,93 +826,29 @@ export const Smoke = ({
             }}>
             <canvas
                 ref={canvasRef}
-                width={gridDimensions.cols * gridDimensions.cellSize}
-                height={gridDimensions.rows * gridDimensions.cellSize}
-                style={{ display: 'block', cursor: 'crosshair' }}
-                onMouseDown={handleMouseDown}
-                onMouseUp={handleMouseUp}
-                onMouseMove={handleMouseMove}
-                onMouseLeave={() => {
-                    handleMouseUp();
-                    isMouseOverRef.current = false;
-                }}
+                aria-label={initialCaption}
+                style={{ display: 'block', cursor: 'crosshair', touchAction: 'none' }}
+                onPointerDown={handlePointerDown}
+                onPointerMove={handlePointerMove}
+                onLostPointerCapture={handleMouseUp}
+                onPointerLeave={() => { isMouseOverRef.current = false; }}
             />
 
             {!showUI && (
-                <div className="absolute bottom-4 right-4 flex gap-2 z-50">
-                    {/* Custom icon dropdown for brush mode */}
-                    <div className="relative group">
-                        <button
-                            className="w-10 h-10 rounded-lg flex items-center justify-center
-                                       bg-gray-100 dark:bg-gray-800 
-                                       hover:bg-gray-200 dark:hover:bg-gray-700
-                                       transition-all duration-200
-                                       border border-gray-200 dark:border-gray-600"
-                            aria-label="Brush Mode"
-                        >
-                            {brushMode === 'vel' && (
-                                <svg className="w-5 h-5 text-blue-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14 5l7 7m0 0l-7 7m7-7H3" />
-                                </svg>
-                            )}
-                            {brushMode === 'smoke' && (
-                                <svg className="w-5 h-5 text-gray-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 15a4 4 0 004 4h9a5 5 0 10-.1-9.999 5.002 5.002 0 10-9.78 2.096A4.001 4.001 0 003 15z" />
-                                </svg>
-                            )}
-                            {brushMode === 'havoc' && (
-                                <svg className="w-5 h-5 text-cyan-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707" />
-                                </svg>
-                            )}
-                        </button>
-                        {/* Dropdown menu - appears on hover */}
-                        <div className="absolute bottom-full right-0 mb-2 hidden group-hover:flex flex-col gap-1
-                                        bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-600 p-1">
-                            <button
-                                onClick={() => onBrushModeChange('vel')}
-                                className={`w-10 h-10 rounded-lg flex items-center justify-center transition-colors
-                                           ${brushMode === 'vel' ? 'bg-blue-100 dark:bg-blue-900' : 'hover:bg-gray-100 dark:hover:bg-gray-700'}`}
-                            >
-                                <svg className="w-5 h-5 text-blue-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14 5l7 7m0 0l-7 7m7-7H3" />
-                                </svg>
+                <div className="absolute inset-x-0 bottom-0 flex h-14 items-center justify-center gap-2 text-sm text-white">
+                    <div role="group" aria-label="Brush" className="flex">
+                        {(Object.keys(brushes) as Brush[]).map(mode => (
+                            <button key={mode} type="button" aria-pressed={brushMode === mode}
+                                className="h-11 px-3 text-white/65 transition-colors hover:text-white aria-pressed:text-white aria-pressed:underline underline-offset-8"
+                                onClick={() => onBrushModeChange(mode)}>
+                                {brushes[mode]}
                             </button>
-                            <button
-                                onClick={() => onBrushModeChange('smoke')}
-                                className={`w-10 h-10 rounded-lg flex items-center justify-center transition-colors
-                                           ${brushMode === 'smoke' ? 'bg-gray-200 dark:bg-gray-600' : 'hover:bg-gray-100 dark:hover:bg-gray-700'}`}
-                            >
-                                <svg className="w-5 h-5 text-gray-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 15a4 4 0 004 4h9a5 5 0 10-.1-9.999 5.002 5.002 0 10-9.78 2.096A4.001 4.001 0 003 15z" />
-                                </svg>
-                            </button>
-                            <button
-                                onClick={() => onBrushModeChange('havoc')}
-                                className={`w-10 h-10 rounded-lg flex items-center justify-center transition-colors
-                                           ${brushMode === 'havoc' ? 'bg-cyan-100 dark:bg-cyan-900' : 'hover:bg-gray-100 dark:hover:bg-gray-700'}`}
-                            >
-                                <svg className="w-5 h-5 text-cyan-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707" />
-                                </svg>
-                            </button>
-                        </div>
+                        ))}
                     </div>
                     {onNextImage && (
-                        <button
-                            onClick={onNextImage}
-                            className="w-10 h-10 rounded-lg flex items-center justify-center
-                                       bg-gray-100 dark:bg-gray-800 
-                                       hover:bg-gray-200 dark:hover:bg-gray-700
-                                       transition-all duration-200
-                                       border border-gray-200 dark:border-gray-600"
-                            aria-label="Next Image"
-                        >
-                            {/* Shuffle/refresh icon */}
-                            <svg className="w-5 h-5 text-gray-600 dark:text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                                    d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                            </svg>
+                        <button type="button" onClick={onNextImage} aria-label="Next image"
+                            className="flex h-11 items-center gap-2 pr-3 before:mr-3 before:h-4 before:border-l before:border-white/30">
+                            Next <ArrowRight aria-hidden="true" size={16} />
                         </button>
                     )}
                 </div>

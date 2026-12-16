@@ -503,6 +503,7 @@ addEventListener('click', (e) => {
 function flip(s: Card) {
   if (!s.backEl) return;
   s.flipTo = s.flipTo ? 0 : 1;
+  if (desk.view.phone && hinged(s)) s.el.scrollIntoView({ block: 'nearest', behavior: reduced ? 'instant' : 'smooth' });
   s.hit.setAttribute('aria-expanded', String(!!s.flipTo));
   if (s.motion.k === 'nudge') setMotion(s, REST);
   lockedCard = s; dwellT = 0; setHover(s, false);

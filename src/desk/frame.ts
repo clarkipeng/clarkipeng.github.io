@@ -310,7 +310,8 @@ function syncLinksTone(ph: number) {
   }
   const night = dark > 0.45;
   if (night !== lastNight) { lastNight = night; body.classList.toggle('night', night); }
-  const nextCol = dark < 0.02 ? '' : `rgb(${Math.round(lerp(61, 226, dark))}, ${Math.round(lerp(60, 230, dark))}, ${Math.round(lerp(56, 242, dark))})`;
+  // The lamp keeps the paper mid-tone even at midnight. Deepen the ink as daylight fades.
+  const nextCol = dark < 0.02 ? '' : `rgb(${Math.round(lerp(43, 10, dark))}, ${Math.round(lerp(43, 10, dark))}, ${Math.round(lerp(40, 8, dark))})`;
   if (nextCol !== lastLinksColor) { lastLinksColor = nextCol; linksEl.style.color = nextCol; }
 }
 
@@ -783,8 +784,10 @@ async function main() {
     desk.dealing = false;
     layout();
     const note = Object.assign(document.createElement('p'), { className: 'unsupported-msg', textContent: 'Interactive desk requires WebGPU.' });
-    note.style.left = (desk.nameBox ? desk.nameBox.x + 6 : 36) + 'px';
-    note.style.top = (desk.taglineEl.offsetTop + desk.taglineEl.offsetHeight + 18) + 'px';
+    const last = desk.view.phone ? linksEl : desk.taglineEl;
+    note.style.left = desk.taglineEl.style.left;
+    note.style.top = (last.offsetTop + last.offsetHeight + 18) + 'px';
+    desk.pageEl.style.height = '';
     desk.pageEl.append(note);
     return;
   }

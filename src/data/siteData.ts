@@ -1,7 +1,7 @@
 export const siteConfig = {
   name: 'Clark Peng',
   wordmark: 'CLARK PENG',
-  website: 'https://clarkipeng.github.io',
+  website: 'https://clarkpeng.com',
   resumeUrl: '/files/ClarkPengResearchResume.pdf',
   avatarUrl: '/images/clark-peng-profile.jpg',
 };
