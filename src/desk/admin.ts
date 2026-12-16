@@ -38,6 +38,7 @@ export function mountAdmin(desk: Desk) {
   let reseedTimer = 0;
   const setT = (k: string, v: number) => {
     T[k] = v;
+    desk.redraw = true;
     if ((RESEED.includes(k) || k === 'cardScale') && desk.gpu) { clearTimeout(reseedTimer); reseedTimer = setTimeout(desk.reseed, 300); } // the card scale rebuilds the desk too
     if (k.startsWith('tally')) for (const d of sources) if (d.tally) d.tally.dirty = true;
   };
@@ -55,17 +56,16 @@ export function mountAdmin(desk: Desk) {
           { text: '›', hint: 'Step one frame (.)', run: () => { time.paused = true; time.steps++; } }] },
       { key: 'colliders', label: 'Colliders', hint: 'What the physics sees: every body\'s collision points and outline, the turning paper, and contacts.', def: false,
         get: () => !!coll, set: (v) => {
-          if (v && !coll) coll = import('./colliders.ts').then((m) => m.showColliders(desk.chips));
+          if (v && !coll) coll = import('./colliders.ts').then((m) => m.showColliders());
           else if (!v && coll) { void coll.then((stop) => stop()); coll = null; }
         } },
-      hook('mlog', 'Log to console', 'Logs auto quality, landings and clip playback to the console.', false),
+      hook('mlog', 'Log to console', 'Logs clip playback to the console.', false),
       hook('skipIntro', 'Skip intro', 'Start with the cards in place instead of dealing them.'),
       hook('still', 'Reduced motion', 'Act as if the system asked for reduced motion.'),
-      hook('nogpu', 'No WebGPU', 'Start without WebGPU, the way browsers without it see the desk.'),
-      { ...hook('load', 'GPU stress', 'Extra GPU work per agent, to test the auto quality.', true, 0), range: [0, 500, 10] },
+      { ...hook('load', 'GPU stress', 'Extra GPU work per agent, to see how the desk runs on a slower GPU.', true, 0), range: [0, 500, 10] },
       { key: 'intro', label: 'Intro', acts: [{ text: 'Replay', hint: 'Deal the page again from bare paper.', run: () => desk.drawFrom(desk.page, { delay: desk.INTRO_DELAY }) }] },
     ]],
-    ...(['Physics', 'Cards', 'Chips', 'Slime'] as const).map((name): [string, Row[]] => [name, params(GROUPS[name])]),
+    ...(['Light', 'Physics', 'Cards', 'Chips', 'Slime'] as const).map((name): [string, Row[]] => [name, params(GROUPS[name])]),
     ['Colors', [...style, ...colorRows(desk)]],
     ['Text', textRows(desk)],
   ];
@@ -222,8 +222,8 @@ export function mountAdmin(desk: Desk) {
     if (el.hidden) return;
     const iv = [...stats.intervals].slice(-60).sort((a, b) => a - b), med = iv[iv.length >> 1] || 0;
     fps.textContent = med ? `${(1000 / med).toFixed(0)} fps` : '';
-    perf.textContent = `frame ${med.toFixed(1)} ms${Q.gpuMs ? ` · GPU ${Q.gpuMs.toFixed(1)} ms` : ''}` +
-      (desk.sim ? `\n${Q.tier.name} tier · ${(desk.activeAgents(desk.sim) / 1000).toFixed(0)}k agents · sim ${desk.sim.W}×${desk.sim.H}` : '\nno WebGPU');
+    perf.textContent = `frame ${med.toFixed(1)} ms` +
+      (desk.sim ? `\n${Q.tier.name} tier · ${(desk.sim.n / 1000).toFixed(0)}k agents · sim ${desk.sim.W}×${desk.sim.H}` : '\nno WebGPU');
   }, 500);
   desk.signal.addEventListener('abort', () => { clearInterval(tick); el.remove(); void coll?.then((stop) => stop()); desk.adminSync = null; });
   document.body.append(el);

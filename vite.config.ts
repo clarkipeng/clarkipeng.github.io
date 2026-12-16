@@ -42,6 +42,21 @@ export const versionHtml = (html) => html.replace(/(src|href)="(\\/(?:desk-media
   }
 }
 
+// Dev: the desk builds its GPU sim and admin panel once at load, so a hot update would leave them running the old code
+// (a changed slider list never showed). A change to any file under src/desk reloads the page instead.
+function deskReload(): Plugin {
+  const dir = join(process.cwd(), 'src/desk')
+  return {
+    name: 'desk-reload',
+    apply: 'serve',
+    hotUpdate({ file, server }) {
+      if (relative(dir, file)[0] === '.') return
+      server.ws.send({ type: 'full-reload' })
+      return []
+    },
+  }
+}
+
 // Dev only: the tweak panel's "save colors" (src/desk/colors.ts) posts every color here, and they are written back into
 // the source they came from: the card colors into desk.html, the card text and stock into TOK (and the stylesheet's
 // matching custom properties), each page's background and ink into STYLE_DEFAULTS.
@@ -98,7 +113,7 @@ function deskColors(): Plugin {
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(), tailwindcss(), deskMedia(), deskColors()],
+  plugins: [react(), tailwindcss(), deskMedia(), deskReload(), deskColors()],
   // Base path for GitHub Pages (username.github.io deploys at root)
   base: '/',
   build: {

@@ -15,11 +15,14 @@ export const HELP: Record<string, string> = {
   respawn: 'The chance per step that an agent jumps somewhere random, which keeps empty areas from staying bare.',
   hoverE: 'How strongly a hovered card excites the slime around it (agents speed up and gather there).',
   cursorE: 'How strongly the cursor excites the slime under it.',
-  // Card outlines
-  edge: 'How much food the cards put out, so how strongly veins hug them.',
-  ridge: 'How far outside the card edge the food band sits.',
-  ridgeW: 'How wide each food band is.',
+  // Card food nodes
+  scatter: 'How much light breaks the slime up: in light the agents wander at random, so veins hold only in the dark and the shade under cards.',
+  photo: 'How the slime reacts to the light on the page, which the cards block: above 0 it gathers in the light and leaves the shade under cards, below 0 it hides under them.',
+  edge: 'How much food the 3 discrete point nodes under each card put out (depletes as veins feed and slowly recharges).',
+  ridge: 'How far out from a card\'s center toward its edge those food nodes sit.',
+  ridgeW: 'How wide each food node\'s scent patch is.',
   // Cards
+  cardThick: 'Resting Polaroid cardstock edge thickness (grows naturally as a card lifts or tilts in 3D).',
   shadow: 'How dark card shadows are.',
   lift: 'How high a picked-up card rises.',
   flipS: 'How long a card takes to flip open. Closing takes a bit less.',
@@ -29,7 +32,6 @@ export const HELP: Record<string, string> = {
   // Landing
   landBurst: 'How hard a landing card pushes the slime under it out past its edges.',
   drawStagger: 'The delay between cards dealt off a deck.',
-  shove: 'How far a dropped card pushes the cards it lands on. 0 turns it off.',
   // Media
   fadeIn: 'How long a hovered card\'s clip takes to fade in.',
   fadeOut: 'How long it takes to fade back to the still.',
@@ -48,8 +50,7 @@ export const HELP: Record<string, string> = {
   chipSize: 'Chip size.',
   chipCurl: 'How much the chip curves overall.',
   chipEat: 'How fast the slime eats chips.',
-  pageModel: 'How the page turns, drawn and carrying what lies on it. Curl: the corner rolls up and over. Board: a stiff page swung over about the spine. Bend: a page lifted by its corner, bending in one arc as it swings over. Paper: a simulated sheet, a hand carrying its corner up over the spine. Watch it in Colliders.',
-  pageLift: 'Paper only: how high the hand carries the corner, of the way to the spine. Low folds the page over flat, like folding a sheet on a desk; high lifts it up over the spine like a book page.',
+  pageLift: 'How high the hand carries the corner, of the way to the spine. Low folds the page over flat, like folding a sheet on a desk; high lifts it up over the spine like a book page.',
   leftover: 'What happens to a card the turn left lying on the page you turned to. Eaten: the slime swarms it and eats it from the edge in, carrying its ink off. Nearest edge: it slides off the closest edge of the screen.',
   landH: 'How high a card, the note or a chip must rise before coming down again counts as a landing that pushes the slime.',
   chipBand: 'How close to the desk a chip must be to be eaten, and to count as touching it. Lower parts are eaten faster.',
@@ -63,6 +64,7 @@ export const HELP: Record<string, string> = {
   gamma: 'Ink contrast. Higher hides faint trails and keeps only strong veins.',
   soft: 'How blurred the ink is when drawn.',
   grain: 'The paper\'s own texture, and how unevenly it takes ink.',
+  relief: 'Height of the lit veins. At zero, the slime looks like flat ink.',
   tint: 'How much of its color a closed card puts into the slime (an open card always puts in all of it).',
   hueMix: 'How far that color moves from the shared olive toward the card\'s open ink.',
   // Colors
@@ -78,4 +80,7 @@ export const HELP: Record<string, string> = {
   'tok.inkDeep': 'Link text.',
   'tok.inkLine': 'Drawn lines: link underlines and the card box frame.',
   'card.ink': 'The color this card puts into the slime while it is open.',
+  // Light
+  dayCycle: '3D studio lighting: full sun-to-night-lamp cycle, fixed afternoon sun, fixed night desk lamp, or off.',
+  dayLength: 'How many seconds one full sunrise → sunset → dark room → desk lamp → dawn cycle takes.',
 };

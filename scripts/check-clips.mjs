@@ -8,16 +8,22 @@ const papers = new Set(['vp2', 'pdfr']); // paper figures keep their own size, f
 const errors = [];
 
 for (const [key, entry] of Object.entries(JSON.parse(readFileSync(`${dir}/clips.json`, 'utf8')))) {
-  for (const file of [entry.poster, entry.cover, ...entry.clips].filter(Boolean)) {
+  for (const raw of [entry.poster, entry.cover, ...entry.clips].filter(Boolean)) {
+    const file = typeof raw === 'string' ? raw : raw.src;
     if (!existsSync(`${dir}/${file}`)) errors.push(`${file}: missing`);
   }
-  for (const clip of entry.clips) {
+  let cardDims = null;
+  for (const raw of entry.clips) {
+    const clip = typeof raw === 'string' ? raw : raw.src;
     const path = `${dir}/${clip}`;
     if (!existsSync(path)) continue;
     const { streams, format } = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', path]));
     const v = streams.find((s) => s.codec_type === 'video');
     const [num, den] = v.r_frame_rate.split('/').map(Number);
     const fail = (what) => errors.push(`${clip}: ${what}`);
+    const dims = `${v.width}x${v.height}`;
+    if (!cardDims) cardDims = dims;
+    else if (dims !== cardDims) fail(`${dims}, does not match sibling clip ${cardDims} on ${key}`);
     if (streams.some((s) => s.codec_type === 'audio')) fail('has an audio track');
     if (v.codec_name !== 'h264' || v.profile !== 'High' || v.pix_fmt !== 'yuv420p') fail(`${v.codec_name} ${v.profile} ${v.pix_fmt}, not h264 High yuv420p`);
     const color = [v.color_range, v.color_space, v.color_primaries, v.color_transfer].join('/');

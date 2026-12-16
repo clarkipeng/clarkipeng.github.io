@@ -7,19 +7,26 @@ import '../desk/desk.css';
 
 // The desk measures its text in its own fonts, so their stylesheet must be in before the desk starts. It stands in for
 // the site's Inter sheet (the prerendered /desk already has it); two Inter sheets would fight over the same faces.
+let fontPromise: Promise<void> | null = null;
+const hasCaveatRule = () => {
+  for (const f of document.fonts) if (f.family.replace(/["']/g, '') === 'Caveat') return true;
+  return false;
+};
 const fontSheet = () => {
   let link = document.querySelector<HTMLLinkElement>('link[href^="https://fonts.googleapis.com/css2?family=Inter"]');
-  if (link?.getAttribute('href') === deskFontsUrl && link.sheet) return Promise.resolve();
+  if (link?.getAttribute('href') === deskFontsUrl && link.sheet && hasCaveatRule()) return Promise.resolve();
+  if (fontPromise) return fontPromise;
   if (!link) {
     link = Object.assign(document.createElement('link'), { rel: 'stylesheet' });
     document.head.append(link);
   }
-  if (link.getAttribute('href') !== deskFontsUrl) link.href = deskFontsUrl;
   const el = link;
-  return new Promise<void>((done) => {
+  fontPromise = new Promise<void>((done) => {
     el.addEventListener('load', () => done(), { once: true });
     el.addEventListener('error', () => done(), { once: true });
+    if (el.getAttribute('href') !== deskFontsUrl) el.href = deskFontsUrl;
   });
+  return fontPromise;
 };
 
 // The markup is set once; the desk script owns it from then on. Its images load at their content-hashed addresses.
