@@ -15,13 +15,13 @@ export const Header = () => {
           {siteConfig.wordmark}
         </Link>
 
-        <nav className="flex items-center gap-1 sm:gap-3" aria-label="Main navigation">
+        <nav className="flex items-center gap-3" aria-label="Main navigation">
           {navigation.map((item) => (
             <NavLink
               key={item.href}
               to={item.href}
               className={({ isActive }) =>
-                `${item.href === '/' ? 'hidden sm:inline-flex' : 'inline-flex'} border-b py-1 font-sans text-sm no-underline transition duration-200 ${
+                `inline-flex border-b py-1 font-sans text-sm no-underline transition duration-200 ${
                   isActive
                     ? 'border-white text-white'
                     : 'border-transparent text-white/65 hover:border-white/25 hover:text-white'
