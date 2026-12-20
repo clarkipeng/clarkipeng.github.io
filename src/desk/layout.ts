@@ -16,7 +16,7 @@ export type V3 = number[]; // [x, y, z]
 export interface Rect { x: number; y: number; w: number; h: number }
 // A card's size and what it shows, for one width (cardBox, fitCard; design px).
 export interface CardBox { w: number; h: number; media: Rect | null; lines?: string[]; sub?: string; titled?: boolean; baseline?: number }
-export interface OutFlight { out: true; in?: undefined; at: number; x: number; y: number; r: number; deck: Card; ur: number; x0?: number; y0?: number; z0?: number; r0?: number; slotIdx?: number; launched?: boolean }
+export interface OutFlight { out: true; in?: undefined; at: number; x: number; y: number; r: number; deck: Card; ur: number; rank?: number; x0?: number; y0?: number; z0?: number; r0?: number; slotIdx?: number; launched?: boolean }
 export interface InFlight { in: true; out?: undefined; deck: Card; at: number; dur: number; open: boolean; say: string; x0?: number; y0?: number; z0?: number; r0?: number; phi0?: number; poised?: boolean; guide?: { at: number; duration: number; pos: Float64Array; q: Float64Array }; slotIdx: number; launched?: boolean; inside?: boolean }
 type Flight = OutFlight | InFlight;
 // A tween of one value (the card box's tuck).
@@ -48,7 +48,7 @@ export interface Card {
   // layout
   k: number; media: Rect | null; lines?: string[]; sub?: string; titled?: boolean; baseline?: number; px?: number; py?: number;
   // the desk
-  fly?: Flight | null;
+  fly?: Flight | null; pulling?: boolean; pullU?: number;
   ch?: Chain | null; over?: boolean; snap?: number; squash: number; squashV: number; wasAwake?: boolean;
   said?: number; rotFrom: number; rotTo: number;
   focused?: boolean; gone?: boolean;

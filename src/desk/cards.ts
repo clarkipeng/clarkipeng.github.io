@@ -414,7 +414,7 @@ addEventListener('pointerdown', (e) => {
   if (away(s) || s.lid || (!s.more && s.kind === 'deck')) return;
   if (s.more && (s.dropping || (s.wait || 0) > 0 || !s.pile.length)) return;
   const px0 = deskX(e), py0 = deskY(e);
-  let active = s, lx = pick.kind === 'card' ? pick.lx : 0, ly = pick.kind === 'card' ? pick.ly : 0;
+  let active = s, lx = pick.kind === 'card' ? pick.lx : 0, ly = pick.kind === 'card' ? pick.ly : 0, pullOx = 0, pullOy = 0;
   let dragYaw = s.body ? Math.atan2(-s.body.R[1], s.body.R[4]) : (s.rot * Math.PI) / 180;
   let leftBox = !s.more;
   const k = s.k || 1, yh = desk.STRIP * k - s.h / 2, L = paperL(s);
@@ -429,7 +429,10 @@ addEventListener('pointerdown', (e) => {
       if (s.more) {
         const pulled = desk.pullFromBox(s);
         if (!pulled) return;
-        active = pulled; lx = -pulled.w * 0.14; ly = 0;
+        active = pulled; lx = 0; ly = 0;
+        const zRef = pulled.body ? pulled.body.x[2] : 10 * desk.view.k;
+        const [wx0, wy0] = unproj(pulled.region, press.cx, press.cy, zRef);
+        pullOx = pulled.x - wx0; pullOy = pulled.y - wy0;
         dragYaw = ((pulled.slot?.r ?? pulled.rot) * Math.PI) / 180;
         press.moved = true; grabbing = true; syncCursor(null);
       } else {
@@ -460,10 +463,14 @@ addEventListener('pointerdown', (e) => {
       s.ch.rest = false; desk.redraw = true;
       return;
     }
-    if (active.motion.k === 'drag') active.motion.target = { cx: m.clientX, cy: m.clientY, lx, ly, yaw: dragYaw, vx: clamp(cursorVx, -2800, 2800), vy: clamp(cursorVy, -2800, 2800) };
+    if (active.motion.k === 'drag') {
+      const prev = active.motion.target;
+      if (prev && !active.pulling && (prev.ox !== undefined || prev.oy !== undefined)) { pullOx = prev.ox || 0; pullOy = prev.oy || 0; }
+      active.motion.target = { cx: m.clientX, cy: m.clientY, lx, ly, ox: pullOx, oy: pullOy, yaw: dragYaw, vx: clamp(cursorVx, -2800, 2800), vy: clamp(cursorVy, -2800, 2800) };
+    }
     if (!active.body) { active.x = mx + press.ox; active.y = my + press.oy; }
     lt = now;
-    if (desk.decked(active)) {
+    if (desk.decked(active) && !active.pulling) {
       const cx = active.body ? active.body.x[0] : active.x, cy = active.body ? active.body.x[1] : active.y;
       const r = obb(active, cx, cy), deck = desk.nearDeck(active.region, cx, cy, reach(r, [1, 0]), reach(r, [0, 1]));
       if (!leftBox && (!deck || !desk.overBoxScreen(deck, m.clientX, m.clientY, desk.BOX.keep * desk.view.k))) leftBox = true;
@@ -491,6 +498,17 @@ addEventListener('pointerdown', (e) => {
     if (active.body) active.body.grab = null;
     const deck = !cancelled && desk.dealing && desk.pageDeck(active.region), over = !cancelled && active.over;
     for (const o of sources) if (o.more) o.welcome = o.near = false;
+    if (active.pulling) {
+      const uOut = active.pullU ?? 0;
+      active.pulling = false; active.over = false; setMotion(active, REST);
+      if (deck && !cancelled) {
+        if (uOut < 0.45) desk.putBack(active, deck);
+        else desk.releasePull(active, deck);
+        syncCursor(up && pick3D(up.clientX, up.clientY));
+        next();
+        return true;
+      }
+    }
     if (deck && over) {
       active.over = false; setMotion(active, REST);
       desk.putBack(active, deck);

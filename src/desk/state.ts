@@ -88,7 +88,7 @@ interface Parts {
   pageDeck: FlightsPart['pageDeck']; decked: FlightsPart['decked']; endFlights: FlightsPart['endFlights']; sendHome: FlightsPart['sendHome'];
   homeOf: FlightsPart['homeOf']; pileUp: FlightsPart['pileUp']; freeSlot: FlightsPart['freeSlot'];
   mouthPose: FlightsPart['mouthPose']; flights: FlightsPart['flights']; drawFrom: FlightsPart['drawFrom'];
-  gather: FlightsPart['gather']; atHome: FlightsPart['atHome']; deckClick: FlightsPart['deckClick']; pullFromBox: FlightsPart['pullFromBox'];
+  gather: FlightsPart['gather']; atHome: FlightsPart['atHome']; deckClick: FlightsPart['deckClick']; pullFromBox: FlightsPart['pullFromBox']; releasePull: FlightsPart['releasePull'];
   putBack: FlightsPart['putBack']; overDeck: FlightsPart['overDeck'];
   easeOutQuart: FlightsPart['easeOutQuart']; pilePose: FlightsPart['pilePose'];
   DRAW: FlightsPart['DRAW']; boxGather: FlightsPart['boxGather']; drawMore: FlightsPart['drawMore']; serveDraw: FlightsPart['serveDraw'];

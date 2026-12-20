@@ -255,7 +255,7 @@ function eachBoxQuad(d: Card, cb: BoxQuadVisitor) {
       zMin, fade, uv, sc,
     );
   emitLocal(1, 0, 0, hd, hw, 0, 0, 0, hh, 0, fuv);
-  emitLocal(0, 0, 0, -hd, -hw, 0, 0, 0, hh, 0, fuv);
+  emitLocal(0, 0, 0, -hd + 1.2 * sc, -hw, 0, 0, 0, hh, 0, fuv);
   emitLocal(0, 0, -hh, 0, hw, 0, 0, 0, 0, hd, fuv);
   emitLocal(0, 0, hh, 0, hw, 0, 0, 0, 0, -hd, fuv);
   emitLocal(0, hw, 0, 0, 0, hh, 0, 0, 0, hd, fuv);

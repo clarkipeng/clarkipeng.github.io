@@ -279,7 +279,7 @@ function placeBackLinks(links: (Link & { path: string })[]) {
 }
 
 function paintPlainBack(s: Card, S: number) {
-  const cs = desk.view.cs || 1, region = s.region, portrait = s.w <= s.h, w = s.w, h = s.h;
+  const cs = desk.view.cs || 1, region = s.region, portrait = s.w < s.h, w = s.w, h = s.h;
   const c = new OffscreenCanvas(Math.ceil(w * S), Math.ceil(h * S)), x = c.getContext('2d')!;
   x.scale(S, S); x.fillStyle = STOCK(s.kind); x.fillRect(0, 0, w + 1, h + 1);
   if (hinged(s)) { x.translate(w, h); x.rotate(Math.PI); }
