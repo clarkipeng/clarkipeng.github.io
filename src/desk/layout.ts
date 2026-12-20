@@ -66,7 +66,7 @@ export interface Card {
 
 // The window: CSS px, whether it is a phone's column, the desk's scale (k) and the cards' (cs); phones: research's label
 // and the cards' column height.
-export interface View { w: number; h: number; phone: boolean; k: number; docH: number; dpr: number; cs?: number; labelY?: number; cardsH?: number }
+export interface View { w: number; h: number; phone: boolean; k: number; docH: number; dpr: number; cs?: number; sx?: number; sy?: number; sw?: number; sh?: number; labelY?: number; cardsH?: number }
 
 export function mountLayout() {
 const desk = currentDesk();
@@ -189,7 +189,7 @@ function borders(s: Card, w: number, L: number) {
 // Every card keeps its own shape (data-shape, width / height) with its longest side at one shared cap (CARD_MAX on the
 // reference desk), so all share one scale and sharpness; the sticky note keeps its own size. (Clark, 2026-11-23, replacing
 // the one card size.)
-const CARD_MAX = 280; // design px at 1440x900; scales with the desk
+const CARD_MAX = 280, REF_SCALE = 0.75; // screen px at 1440x900 under the default 0.75 cardScale; scales with the desk
 const capped = (s: Card) => s.kind === 'photo';
 const cappedDims = (s: Card, cap: number): [number, number] => (s.shape >= 1 ? [cap, cap / s.shape] : [cap * s.shape, cap]);
 // Each page's pile, upright: as wide as its widest card's short side and as tall as its longest long side (design px).
@@ -231,19 +231,25 @@ function layout() {
   desk.page = desk.dest = phone ? 0 : desk.regionFromUrl();
   if (!phone) {
     const k = clamp(Math.min(vw / REF_W, vh / REF_H), minDeskScale, 1.35);
-    desk.view.k = k; desk.view.docH = vh;
-    desk.nameBox = { x: 54 * k, baseline: 46 * k + 60 * k * 0.8, size: 60 * k };
-    // Sizes are set at full scale (design px); a smaller card scale shows every card that much smaller, the same in a
-    // deck and on the desk, and keeps the layout's composition (slots are fractions of the desk).
-    const c = clamp(T.cardScale, 0.6, 1);
+    const sw = Math.min(vw, REF_W * k), sh = vw < REF_W * k ? Math.min(vh, REF_H) : Math.min(vh, REF_H * k);
+    const sx = (vw - sw) / 2, sy = (vh - sh) / 2;
+    desk.view = { ...desk.view, k, docH: vh, sx, sy, sw, sh };
+    desk.nameBox = { x: sx + 54 * k, baseline: sy + 46 * k + 60 * k * 0.8, size: 60 * k };
+    // Sizes are set at full scale (design px); cardScale (default 0.75) scales every card's outer size on the desk and in
+    // its deck, while the sticky note also scales with the desk k so its proportions hold from tablets to 4K monitors.
+    const c = clamp(T.cardScale, 0.6, 1), noteK = c * clamp(k, 0.75, 1.35);
     desk.TS = 1; // the sizes are the full-scale ones
-    const fixed = new Map(sources.filter((s) => !capped(s) && s.kind !== 'deck').map((s) => [s, fitCard(s, Math.round((s.slot?.w ?? s.baseW) / c))]));
+    const fixed = new Map(sources.filter((s) => !capped(s) && s.kind !== 'deck').map((s) => [s, fitCard(s, Math.round((s.slot?.w ?? s.baseW) / REF_SCALE))]));
     desk.TS = Math.max(1, 12 / (TOK.fs * c)); desk.view.cs = c;
     // The longest side (design px) scales with the desk like the layout, but never below the smallest at which every back fits.
     const fitsAt = (cp: number) => sources.every((s) => !capped(s) || !s.backEl || ((b: CardBox) => desk.backLayout(s, b).need <= b.h)(cardBox(s, ...cappedDims(s, cp))));
     let lo = 120, hi = 900; while (hi - lo > 0.5) { const mid = (lo + hi) / 2; if (fitsAt(mid)) hi = mid; else lo = mid; }
-    const cap = Math.max((CARD_MAX * k) / c, Math.ceil(hi));
-    for (const s of sources) if (s.kind !== 'deck') { const box = capped(s) ? cardBox(s, ...cappedDims(s, cap)) : fixed.get(s)!; Object.assign(s, box, { k: c, w: box.w * c, h: box.h * c }); }
+    const cap = Math.max((CARD_MAX * k) / REF_SCALE, Math.ceil(hi));
+    for (const s of sources) if (s.kind !== 'deck') {
+      const box = capped(s) ? cardBox(s, ...cappedDims(s, cap)) : fixed.get(s)!;
+      const sk = capped(s) ? c : noteK;
+      Object.assign(s, box, { k: sk, w: box.w * sk, h: box.h * sk });
+    }
     pileSizes();
     for (const s of sources) {
       if (s.kind === 'deck') { const box = cardBox(s, ...boxSize(s)); Object.assign(s, box, { k: c, w: box.w * c, h: box.h * c }); }
@@ -262,8 +268,8 @@ function layout() {
         s.el.inert = false;
       }
     }
-    const full = Math.min(vw - 32, 380);
-    const pad = (vw - full) / 2 + 6;
+    const full = Math.min(vw - 40, 380);
+    const pad = (vw - full) / 2;
     desk.view.labelY = 0;
     desk.nameBox = { x: pad, baseline: 30 + 44 * 0.8, size: 44 };
     let y = 0;
@@ -277,8 +283,9 @@ function layout() {
       if (s.region && !desk.view.labelY) { desk.view.labelY = y + 10; y += 56; } // research becomes a section further down
       const w = Math.round(s.kind === 'note' || s.kind === 'paper' ? Math.min(full * 0.82, 280) : full);
       if (!capped(s)) Object.assign(s, fitCard(s, w));
-      s.rot = s.home = (s.slot?.r ?? 0) * 0.7;
-      s.px = vw / 2 + (i % 2 ? 1 : -1) * Math.min(14, (vw - w) / 4);
+      s.rot = s.home = (s.slot?.r ?? 0) * 0.6;
+      const rad = Math.abs(s.rot) * (Math.PI / 180), ex = (s.w * Math.cos(rad) + s.h * Math.sin(rad)) / 2;
+      s.px = vw / 2 + (i % 2 ? 1 : -1) * Math.min(10, Math.max(0, vw / 2 - 14 - ex));
       if (hinged(s)) {
         // The note turns up over its strip. Reserve that space in the column and when scrolling it into view.
         const fold = s.h - 2 * STRIP;
@@ -309,8 +316,16 @@ function layout() {
       const boxes = keepOut(region * vw);
       for (const s of sources) if (s.featured && s.region === region) {
         if (hinged(s)) s.el.style.scrollMarginTop = '';
-        // Reserve both sides of the hinge so the unfolded note keeps its links accessible.
-        s.landing = fitSlot(s, boxes, hinged(s) ? s.h - 2 * STRIP * s.k : 0);
+        // Reserve both sides of the hinge so the unfolded note keeps its links accessible; if a narrow portrait tablet
+        // cannot fit the unfolded span near the note's slot, keep the resting note in place rather than teleporting it.
+        const fold = hinged(s) ? s.h - 2 * STRIP * s.k : 0;
+        if (fold > 0) {
+          const saved = boxes.slice(), [fx, fy] = fitSlot(s, boxes, fold);
+          if (Math.hypot(fx - s.x, fy - s.y) > 90 * desk.view.k) {
+            boxes.length = 0; boxes.push(...saved);
+            s.landing = fitSlot(s, boxes, 0);
+          } else s.landing = [fx, fy];
+        } else s.landing = fitSlot(s, boxes, 0);
         if (!s.deck) [s.x, s.y] = s.landing;
       }
     }
@@ -320,7 +335,8 @@ function layout() {
   if (!phone && !desk.dealing) for (const s of sources) if (s.overflow) {
     s.slot = null;
     const [x, y, r] = desk.freeSlot(s);
-    s.slot = { x: ((x - s.region * desk.view.w) / desk.view.w) * REF_W, y: (y / desk.view.h) * REF_H, w: s.baseW, r };
+    const { w, sx = 0, sy = 0, sw = w, sh = desk.view.h } = desk.view;
+    s.slot = { x: ((x - s.region * w - sx) / sw) * REF_W, y: ((y - sy) / sh) * REF_H, w: s.baseW, r };
     Object.assign(s, { x, y, rot: r, home: r });
   }
   desk.turn.on = false; desk.clipLinks();

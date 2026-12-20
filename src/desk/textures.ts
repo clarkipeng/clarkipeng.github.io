@@ -25,9 +25,9 @@ function paintBox(x: Ctx, s: Card, S: number) {
   const fw = s.w - BOX_T, fh = s.h - BOX_T, lid = Math.round((fh - 12) * 0.13);
   x.save(); x.scale(S, S); x.clearRect(0, 0, s.w, s.h);
   const g = x.createLinearGradient(0, 0, fw, fh);
-  g.addColorStop(0, '#eee9d9'); g.addColorStop(0.45, TOK.stock); g.addColorStop(1, '#f6f1e3');
+  g.addColorStop(0, '#fbf9f3'); g.addColorStop(1, TOK.stock);
   x.fillStyle = g; x.fillRect(0, 0, fw + 1, fh + 1);
-  paintVeins(x, [7, 7, fw - 14, fh - 14], rng(31 + s.region * 7), 14, 0.42);
+  paintVeins(x, [7, 7, fw - 14, fh - 14], rng(31 + s.region * 7), 14, 0.28);
   x.strokeStyle = TOK.inkLine; x.lineWidth = 1; x.strokeRect(7.5, 7.5, fw - 15, fh - 15);
   // Transparent semicircular thumb notch on the open left mouth (x = 0).
   x.save();
@@ -68,11 +68,7 @@ function paintVeins(x: Ctx, [x0, y0, vw, vh]: number[], r: () => number, n: numb
 function paintLid(x: Ctx, s: Card, S: number, outside: boolean) {
   const fw = Math.max(8, s.w - BOX_T), fh = s.h - BOX_T, rr = Math.min(18, fw * 0.6);
   x.save(); x.scale(S, S); x.clearRect(0, 0, s.w, s.h);
-  const fold = x.createLinearGradient(0, 0, fw, 0);
-  fold.addColorStop(0, outside ? '#ded8c6' : '#cfc5ac');
-  fold.addColorStop(0.16, outside ? '#f6f2e7' : '#e4ddca');
-  fold.addColorStop(1, outside ? TOK.stock : '#f1ecdf');
-  x.fillStyle = fold;
+  x.fillStyle = outside ? TOK.stock : '#efeadf';
   x.fillRect(0, 0, fw + 1, fh + 1);
   if (outside) {
     x.strokeStyle = 'rgba(255, 253, 246, 0.95)'; x.lineWidth = 1.2;

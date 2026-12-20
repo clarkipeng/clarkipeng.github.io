@@ -106,10 +106,13 @@ export const renderHead = (path: string, modified: string) => {
     <meta property="og:title" content="${title}" />
     <meta property="og:description" content="${description}" />
     <meta property="og:url" content="${url}" />
-    <meta property="og:image" content="${absolute(siteConfig.avatarUrl)}" />
-    <meta property="og:image:alt" content="${siteConfig.name}" />
-    <meta name="twitter:card" content="summary" />
+    <meta property="og:image" content="${absolute(siteConfig.ogImageUrl)}" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Clark Peng's desk of simulations, games, and AI research" />
+    <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:site" content="@clarkipeng" />
+    <meta name="twitter:image" content="${absolute(siteConfig.ogImageUrl)}" />
     <script type="application/ld+json">${json}</script>
     <link rel="stylesheet" href="${escapeHtml(fontsUrl(path))}" />`;
 };

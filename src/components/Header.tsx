@@ -21,7 +21,7 @@ export const Header = () => {
               key={item.href}
               to={item.href}
               className={({ isActive }) =>
-                `${item.href === '/' ? 'hidden sm:inline-flex' : 'inline-flex'} border-b py-3 font-sans text-sm no-underline transition duration-200 sm:py-1 ${
+                `inline-flex border-b py-3 font-sans text-sm no-underline transition duration-200 sm:py-1 ${
                   isActive
                     ? 'border-white text-white'
                     : 'border-transparent text-white/65 hover:border-white/25 hover:text-white'

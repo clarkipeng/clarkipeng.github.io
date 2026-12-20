@@ -1,10 +1,10 @@
 import { ArrowUpRight } from 'lucide-react';
 import { siteConfig } from '../data/siteData';
-import { getButtonClass, wideMeasure, pageBackground } from '../data/theme';
+import { getButtonClass, pageBackground } from '../data/theme';
 
 const CVPage = () => (
   <main className={`w-full grow ${pageBackground}`}>
-    <section className={`${wideMeasure} flex h-[calc(100dvh-3.5rem)] items-center justify-center pb-14 sm:pb-6 sm:pt-4`}>
+    <section className="mx-auto flex h-[calc(100dvh-3.5rem)] w-full max-w-[980px] items-center justify-center px-5 pb-14 sm:px-16 sm:pb-6 sm:pt-4 xl:px-8">
       <iframe
         src={`${siteConfig.resumeUrl}#view=FitH&navpanes=0`}
         loading="lazy"

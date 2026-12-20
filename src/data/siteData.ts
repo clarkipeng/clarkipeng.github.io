@@ -4,6 +4,7 @@ export const siteConfig = {
   website: 'https://clarkpeng.com',
   resumeUrl: '/files/ClarkPengResearchResume.pdf',
   avatarUrl: '/images/clark-peng-profile.jpg',
+  ogImageUrl: '/images/desk-og.jpg',
 };
 
 export const socialLinks = [
@@ -48,6 +49,22 @@ export const aboutParagraphs = [
 
 export const portfolioProjects = [
   {
+    title: 'Catapult',
+    description: 'A browser platform of 30 real-time multiplayer games you play with friends.',
+    year: '2026',
+    links: [
+      { label: 'Website', href: 'https://playcatapult.io' },
+    ],
+  },
+  {
+    title: 'Music Arena',
+    description: 'An arena where AI models make music in FL Studio and people vote on the better take; I built the first version and the FL Studio engine behind it.',
+    year: '2026',
+    links: [
+      { label: 'Website', href: 'https://musicarena.io' },
+    ],
+  },
+  {
     title: '3D Slime Simulation',
     description: 'A real-time 3D slime mold simulation that grows dense, branching organic patterns.',
     year: '2025',
@@ -71,15 +88,6 @@ export const portfolioProjects = [
     year: '2025',
     links: [
       { label: 'Itch.io', href: 'https://lanzalot.itch.io/sine-oculus' },
-    ],
-  },
-  {
-    title: 'Event Detection via PDF Regression',
-    description: 'A smoother way to find clean event boundaries in noisy time-series data.',
-    year: '2024',
-    links: [
-      { label: 'Repository', href: 'https://github.com/clarkipeng/EventDetectionPDF' },
-      { label: 'Paper', href: 'https://arxiv.org/abs/2408.12792' },
     ],
   },
   {

@@ -77,6 +77,10 @@ html:has(#desk.desk) body { height: 100%; overflow: hidden; }
 #desk .unsupported-msg { position: absolute; font-size: 14px; color: var(--muted); margin: 0; }
 
 #desk.phone .links { --target: 44px; --icon: 20px; position: absolute; right: auto; flex-wrap: wrap; max-width: calc(100% - 24px); margin-left: calc((var(--icon) - var(--target)) / 2); }
+@media (max-width: 359px) {
+  #desk.phone .links { --target: 38px; }
+  #desk.phone .i-resume::before { display: none; }
+}
 #desk.phone .hit { cursor: pointer; touch-action: manipulation; }
 
 /* Even a near-zero transition on inherited visibility can leave links hidden on the next Tab. */
