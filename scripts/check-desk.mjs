@@ -22,7 +22,7 @@ console.log('[1/2] Checking 3D physics, deforming sheet, and chip invariants...'
 {
   const { createWorld, boxShape } = await import('../src/desk/physics.ts');
   const { createSheet } = await import('../src/desk/sheet.ts');
-  const { createChips } = await import('../src/desk/chips.ts');
+  const { createChips, CN } = await import('../src/desk/chips.ts');
   const { paperChain, stepChain } = await import('../src/desk/note.ts');
 
   // N1: Zero-bounce slab settles flush on paper (z = 1.0, not hovering at 1.56)
@@ -45,6 +45,13 @@ console.log('[1/2] Checking 3D physics, deforming sheet, and chip invariants...'
     const io = new Float64Array([1440 - 80 * Math.SQRT1_2, 900 - 80 * Math.SQRT1_2, 12, 0, 0, 0, 0]);
     sheet.hit(io, false, 1.2);
     check(io[0] >= 0 && io[3] >= 0, `N2 point above inverted flap returned gap=${io[0].toFixed(3)} nz=${io[3].toFixed(3)} (expected gap>=0, nz>=0)`);
+    // At X=80 the flat part of this flap is at z=2R. Sweep across the old 2px cutoff on both sides.
+    for (const sign of [-1, 1]) for (const distance of [0.01, 1.99, 2, 2.01, 2.8, 3.5]) {
+      io.set([1440 - 80 * Math.SQRT1_2, 900 - 80 * Math.SQRT1_2, 7 + sign * distance]);
+      sheet.hit(io, false, 1.2);
+      check(sign * io[3] > 0.99 && Math.abs(io[0] - (distance - 2.8)) < 1e-5,
+        `N2 inverted flap at offset ${sign * distance} gap=${io[0]} nz=${io[3]}`);
+    }
   }
 
   // N3: Repeated sheet.prepare(t) at identical timestamp preserves moving sheet speed
@@ -91,6 +98,26 @@ console.log('[1/2] Checking 3D physics, deforming sheet, and chip invariants...'
       maxNormErr = Math.max(maxNormErr, Math.abs(Math.hypot(io[0], io[1], io[2]) - 1));
     }
     check(maxNormErr < 1e-4, `N4 chip SDF normal max unit-length error ${maxNormErr.toFixed(6)}`);
+  }
+
+  // N4b: A crack in this 9x9 remnant yields no viable second piece. Retry with a whole chip.
+  {
+    const world = createWorld();
+    const chips = createChips({ friction: 0.55, bounce: 0.18, chipCurl: 1.4, chipEat: 1, chipBand: 1 }, () => world);
+    const b = chips.drop(600, 450, 31, 3), lo = b.lo.slice(), hi = b.hi.slice();
+    b.hi.fill(0); b.lo.fill(0);
+    for (let i = -4; i <= 4; i++) {
+      const start = (CN / 2 + i) * CN + CN / 2 - 4;
+      b.hi.fill(2, start, start + 9);
+    }
+    const remnant = b.hi.slice(), cut = b.cutT;
+    b.landed = true; b.p.hitJ = 300; b.p.hitAt.set(b.x);
+    chips.step(0.01, () => false);
+    check(!b.fractures && b.cutT === cut && chips.bodies.length === 1 && !b.crumb.some(Boolean) &&
+      !b.lo.some(Boolean) && b.hi.every((v, i) => v === remnant[i]), 'N4b failed fracture consumed state');
+    b.lo.set(lo); b.hi.set(hi);
+    chips.step(0.01, () => false);
+    check(chips.bodies.length === 2 && chips.bodies.every(x => x.fractures === 1 && x.cutT === 0.01), 'N4b fracture retry failed');
   }
 
   // N5: Frame-rate invariant sticky-note elastica (60 Hz vs 240 Hz match within 0.6 px)
@@ -301,6 +328,90 @@ try {
   page.on('requestfailed', (req) => netErrors.push(`${req.url()} (${req.failure()?.errorText})`));
   page.on('response', (res) => { if (res.status() >= 400) netErrors.push(`HTTP ${res.status()} ${res.url()}`); });
 
+  // E12: Match the same frozen, unobstructed pixels with one study control changed.
+  await page.goto(`${baseUrl}/?studio`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#desk.gpu.settled .studio', { timeout: 30000 });
+  await waitSettled(page, 15000);
+  await page.evaluate(() => { window.__j.freeze = true; });
+  const study = page.locator('.studio');
+  const light = key => study.locator(`[data-key="${key}"]`).click();
+  const minutes = study.locator('input');
+  const sample = async () => {
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    const png = await page.screenshot({ scale: 'css', clip: { x: 0, y: 100, width: 1440, height: 640 } });
+    return page.evaluate(async data => {
+      const img = new Image();
+      img.src = 'data:image/png;base64,' + data;
+      await img.decode();
+      const ctx = new OffscreenCanvas(180, 80).getContext('2d');
+      ctx.drawImage(img, 0, 0, 180, 80);
+      return Array.from(ctx.getImageData(0, 0, 180, 80).data.filter((_, i) => i % 4 === 1));
+    }, png.toString('base64'));
+  };
+  const changed = (a, b, threshold) => a.filter((value, i) => value - b[i] > threshold).length;
+  const room = await sample();
+  await study.locator('[data-sunset]').click();
+  const pink = await sample();
+  check(changed(room, pink, 20) > 1500, 'Sunset failed to change the room lighting');
+  await minutes.fill('570');
+  const weather = mode => study.locator(`[data-weather="${mode}"]`).click();
+  await weather('rain');
+  const rain = await sample();
+  await weather('snow');
+  const snow = await sample();
+  check(changed(room, rain, 15) > 1000 && changed(snow, rain, 15) > 1000, 'Weather presets produced indistinguishable light');
+  await weather('clear');
+  await light('window');
+  const clearWindow = await sample();
+  check(changed(room, clearWindow, 15) + changed(clearWindow, room, 15) > 100, 'Window frame and its shadow did not change');
+  await light('window');
+  await study.locator('[data-close]').click();
+  const fixture = await sample();
+  check(changed(fixture, room, 30) > 500, 'Lamp close-up did not reframe the scene');
+  await study.locator('[data-desk]').click();
+  const morning = await sample();
+  await light('shade');
+  const unshaded = await sample();
+  check(changed(unshaded, morning, 10) > 50, 'The morning shadow pass did not darken the scene');
+  await light('shade');
+  await study.locator('[data-lift]').click();
+  const lowered = await sample();
+  check(changed(lowered, morning, 15) > 30, 'Lowering the propped print did not move its image and shadow');
+  await study.locator('[data-top]').click();
+  const top = await sample();
+  check(changed(top, lowered, 25) > 300, 'Overhead camera did not reproject the desk');
+  await minutes.fill('1260');
+  const evening = await sample();
+  await light('lamp');
+  const night = await sample();
+  check(changed(top, evening, 20) > 2000 && changed(evening, night, 25) > 1000, 'Daylight or lamp illumination did not change at night');
+  // A change of aim must rotate around a stationary pivot, reach the requested point
+  // on the paper and light different regions. Freeze keeps the comparison deterministic.
+  await light('lamp');
+  const readLamp = () => page.evaluate(() => {
+    const j = window.__j, u = j.U(), o = j.G_AT.studio;
+    const lamp = u.slice(o+20,o+23), aim = u.slice(o+28,o+31);
+    const base = Array.from(lamp, (v,i) => v - 224*aim[i]);
+    const x = lamp[0] - lamp[2] * aim[0] / aim[2];
+    return { base, pixel: 720*(1 + (x-u[o])*u[o+3]/(u[o+7]*u[o+2])) };
+  });
+  await page.mouse.move(410,450);
+  const leftLight = await sample(), leftAim = await readLamp();
+  await page.mouse.move(960,450);
+  const rightLight = await sample(), rightAim = await readLamp();
+  check(leftAim.base.every((v,i) => Math.abs(v-rightAim.base[i]) < 0.001) &&
+    Math.abs(leftAim.pixel-410) < 0.1 && Math.abs(rightAim.pixel-960) < 0.1, 'Lamp hinge or cursor intersection drifted');
+  check(changed(leftLight,rightLight,20)>150 && changed(rightLight,leftLight,20)>150, 'Lamp beam did not move across the page');
+  await study.locator('[data-follow]').click();
+  await page.mouse.move(410,450);
+  await sample();
+  check((await readLamp()).pixel === rightAim.pixel, 'Follow off did not lock the lamp');
+  await study.locator('[data-play]').click();
+  await page.waitForFunction(() => document.querySelector('.studio input').valueAsNumber > 1260);
+  await study.locator('[data-play]').click();
+  check(await page.evaluate(() => window.__j.chips.stats().n === 0 && window.__j.sources.find(s => s.key === 'note').lines.join('').trim().length > 0),
+    'Study controls leaked gestures or erased the handwritten note');
+
   await page.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => window.__j && window.__j.sources?.some((s) => s.fly?.launched), null, { timeout: 15000 });
   await waitSettled(page, 20000);
@@ -310,6 +421,22 @@ try {
   const awake = () => window.__j.sources.filter((s) => s.body && !s.body.sleep && !s.body.held).map((s) => s.key);
   const idleAwake = await page.waitForFunction(`(${awake})().length === 0`, null, { timeout: 6000 }).then(() => [], () => page.evaluate(awake));
   check(idleAwake.length === 0, `card bodies never sleep on an idle desk: ${idleAwake.join(', ')}`);
+
+  // Exercise all three indexed mesh passes and compare picking with the drawn chip's interpolated center.
+  const chipPicked = await page.evaluate(async () => {
+    const j = window.__j, world = j.chips.world, b = j.chips.drop(660, 450);
+    const pos = new Float64Array(3), rot = new Float64Array(9);
+    try {
+      for (let i = 0; i < 24; i++) {
+        await new Promise(requestAnimationFrame);
+        world.pose(b, pos, rot);
+        const u = j.U(), k = u[39] / (u[39] - pos[2]);
+        if (j.chips.hit(u[37] + (pos[0] - u[37]) * k, u[38] + (pos[1] - u[38]) * k)?.b === b) return true;
+      }
+      return false;
+    } finally { world.clear(); }
+  });
+  check(chipPicked, 'Dropped chip not pickable at its projected center');
 
   async function verifyHoverVideo(key, label, checkContain = false) {
     const pos = await page.evaluate((k) => {
@@ -326,8 +453,8 @@ try {
       return s?.hoverOn && m.src === k && m.mix > 0.7 && s.player && !s.player.a.paused;
     }, key, { timeout: 4500 }).catch(() => {});
     const t1 = await page.evaluate((k) => {
-      const j = window.__j, s = j.sources.find((x) => x.key === k), U = j.U();
-      return { hoverOn: s.hoverOn, media: j.media(), t: s.player?.a.currentTime ?? 0, paused: s.player?.a.paused ?? true, vuW: U[92], vuH: U[93] };
+      const j = window.__j, s = j.sources.find((x) => x.key === k);
+      return { hoverOn: s.hoverOn, media: j.media(), t: s.player?.a.currentTime ?? 0, paused: s.player?.a.paused ?? true };
     }, key);
     await page.waitForTimeout(450);
     const t2 = await page.evaluate((k) => {
@@ -335,13 +462,20 @@ try {
       return { media: j.media(), t: s.player?.a.currentTime ?? 0, paused: s.player?.a.paused ?? true };
     }, key);
     const dt = t2.t - t1.t;
+    const framing = await page.evaluate(k => {
+      const j = window.__j, s = j.sources.find(x => x.key === k), u = j.U(), video = s.player.a;
+      const [l, t, r, b] = s.mediaUV;
+      const aspect = (r - l) * s.w / ((b - t) * s.h);
+      const crop = u[j.G_AT.video + 2] / u[j.G_AT.video + 3];
+      return Math.abs(crop * video.videoWidth / video.videoHeight - aspect) < 1e-5;
+    }, key);
+    check(framing, `${label} (${key}): video aspect differs from the rounded poster frame`);
     check(t1.hoverOn && t2.media.src === key && t2.media.mix > 0.8 && !t2.paused && (dt > 0.2 || t2.t < t1.t),
       `${label} (${key}): video did not play cleanly (hoverOn=${t1.hoverOn}, src=${t2.media.src}, mix=${t2.media.mix?.toFixed(2)}, paused=${t2.paused}, dt=${dt.toFixed(3)})`);
     if (checkContain) {
       const vu = await page.evaluate(() => {
         const j = window.__j, U = j.U();
-        // VU_OFF = (22 + MAX/4) * 4 = (22 + 8) * 4 = 120
-        return [U[120], U[121], U[122], U[123]];
+        return Array.from(U.slice(j.G_AT.video, j.G_AT.video + 4));
       });
       check(vu[2] >= 0.99 && vu[3] >= 0.99 && (vu[2] > 1.01 || vu[3] > 1.01),
         `${label} (${key}): expected contain UV rect >= 1, got [${vu.map((v) => v.toFixed(3)).join(', ')}]`);
@@ -426,15 +560,39 @@ try {
     const r = d.el.getBoundingClientRect();
     return { x: r.left + r.width * 0.45, y: r.top + r.height * 0.5 };
   });
+  // Deflect the first incoming card vertically before it reaches the mouth. Even a blocked
+  // approach must pass through the open lid in order, with the card level before insertion.
+  await page.evaluate(() => {
+    const j = window.__j, deck = j.sources.find(s => s.more && s.region === 0);
+    const result = window.__returnCheck = { deflected: false, inserted: [], invalid: false };
+    const sample = () => {
+      for (const s of j.sources) {
+        const f = s.fly, b = s.body;
+        if (!f?.in || !f.launched || !b) continue;
+        if (!result.deflected && !f.guide && j.flights.t - f.at > f.dur * 0.25) {
+          b.x[2] += 160;
+          result.deflected = true;
+        }
+        if (f.inside) {
+          if (!result.inserted.includes(s.key)) result.inserted.push(s.key);
+          if (deck.lidT > 0 || !b.held || b.R[8] < 0.97 || b.x[2] > 55) result.invalid = true;
+        }
+      }
+      if (j.flights.on || deck.gatherAsk || !result.deflected) requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  });
   await page.mouse.click(boxCenter.x, boxCenter.y);
   await waitSettled(page, 12000, () => window.__j.sources.find((s) => s.more && s.region === 0).pile.length >= 7);
   const gatherCheck = await page.evaluate(() => {
     const d = window.__j.sources.find((s) => s.more && s.region === 0);
     const finite = window.__j.sources.every((s) => Number.isFinite(s.squash) && Number.isFinite(s.squashV) && Number.isFinite(s.x) && Number.isFinite(s.y));
     const slots = d.pile.map((s) => s.pileSlot ?? 0);
-    const ordered = slots.every((v, i) => i === 0 || v >= slots[i - 1]);
-    return { finite, ordered, slots };
+    const ordered = slots.every((v, i) => i === v);
+    return { finite, ordered, slots, ...window.__returnCheck };
   });
+  check(gatherCheck.deflected && !gatherCheck.invalid && gatherCheck.inserted.length === gatherCheck.slots.length,
+    `Returned cards missed the box mouth: ${JSON.stringify(gatherCheck)}`);
   check(gatherCheck.finite, 'NaN/Infinity detected in card squash or coordinates after box gather');
   check(gatherCheck.ordered, `deck.pile slotIdx order inverted after gather: [${gatherCheck.slots.join(', ')}]`);
 
@@ -462,7 +620,7 @@ try {
           window.__e5Turn.heldBlankAtStart = pubFeatured.length >= 4 && pubFeatured.every((s) => s.rel < 0) && j.sims()[1].warm === 0;
         }
         const U = j.U(), nBoxQ = Math.round(U[j.G_AT.boxQuads]);
-        const SHEET_OFF = (22 + 8 + 1 + 32 * 14 + 25) * 4, BOXQ_OFF = SHEET_OFF + 52 * 4;
+        const SHEET_OFF = j.G_AT.sheet, BOXQ_OFF = j.G_AT.box;
         const dx = U[SHEET_OFF], dy = U[SHEET_OFF + 1], lifted = U[SHEET_OFF + 2], W = U[58], H = U[63];
         if (lifted) {
           for (let q = 0; q < nBoxQ; q++) {
@@ -577,13 +735,15 @@ try {
   await page.waitForFunction(() => window.__j.view().phone === true, null, { timeout: 10000 });
   await page.waitForTimeout(500);
   const phoneState = await page.evaluate(() => ({
-    stranded: window.__j.sources.filter((s) => s.kind !== 'deck' && (s.deck || s.flying)).map((s) => s.key),
+    stranded: window.__j.sources.filter((s) => s.kind !== 'deck' && (s.deck || s.fly)).map((s) => s.key),
+    backs: window.__j.sources.filter(s => s.backEl).every(s => !s.puv && s.buv?.length === 4),
     mediaPlaying: (() => {
       const y = window.__j.sources.find((s) => s.key === 'catapult').y;
       window.scrollTo(0, Math.max(0, y - innerHeight * 0.45));
       return y;
     })(),
   }));
+  check(phoneState.backs, 'phone atlas lost a printed back or retained a box-only print');
   check(phoneState.stranded.length === 0, `desktop->phone resize stranded cards in deck: ${phoneState.stranded.join(', ')}`);
   await page.waitForFunction(() => window.__j.media().mix > 0.5, null, { timeout: 6000 }).catch(() => {});
   const phoneMedia = await page.evaluate(() => window.__j.media());
@@ -614,6 +774,8 @@ try {
 
   await page.setViewportSize({ width: 768, height: 1024 });
   await waitSettled(page, 12000, () => window.__j.view().w === 768);
+  check(await page.evaluate(() => window.__j.sources.filter(s => s.kind !== 'deck').every(s => s.puv?.length === 4)),
+    'desktop box prints missing after phone resize');
   const overlaps = await page.evaluate(() => {
     const cards = window.__j.sources.filter(s => s.featured && s.region === 0);
     const rects = cards.map(s => s.el.getBoundingClientRect());
@@ -740,7 +902,7 @@ try {
       const r0 = [U[o + 40], U[o + 41], U[o + 42], U[o + 43]];
       const r1 = [U[o + 44], U[o + 45], U[o + 46], U[o + 47]];
       const r2 = [U[o + 48], U[o + 49], U[o + 50], U[o + 51]];
-      const notePOff = U.length - 24 - 17 * 4;
+      const notePOff = j.G_AT.notePoints;
       let worst = 0;
       d.links.forEach((lk) => {
         const xc = lk.x + lk.w * 0.5, yc = lk.y + lk.h * 0.5;
@@ -808,7 +970,12 @@ try {
     await page.evaluate(() => window.__j.recoverGpu());
     await page.waitForFunction(() => window.__j.sim()?.CW > 0, null, { timeout: 10000 });
     await page.waitForTimeout(150);
-    const postRecoverBench = await page.evaluate(() => window.__j.bench(8));
+    const { postRecoverBench, before, after } = await page.evaluate(async () => {
+      const j = window.__j, before = j.sims(), postRecoverBench = await j.bench(7);
+      return { postRecoverBench, before, after: j.sims() };
+    });
+    check(JSON.stringify(before) === JSON.stringify(after), 'Benchmark advanced the live simulations');
+    check(Object.entries(postRecoverBench).every(([k, v]) => !k.endsWith('Ms') || (Number.isFinite(v) && v >= 0)), 'Invalid benchmark timing');
     check(postRecoverBench.frameMs > 0 && postRecoverBench.frameMs < 30, `WebGPU recoverGpu bench failed: ${JSON.stringify(postRecoverBench)}`);
   }
 

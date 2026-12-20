@@ -17,7 +17,7 @@ export interface Rect { x: number; y: number; w: number; h: number }
 // A card's size and what it shows, for one width (cardBox, fitCard; design px).
 export interface CardBox { w: number; h: number; media: Rect | null; lines?: string[]; sub?: string; titled?: boolean; baseline?: number }
 export interface OutFlight { out: true; in?: undefined; at: number; x: number; y: number; r: number; deck: Card; ur: number; x0?: number; y0?: number; z0?: number; r0?: number; slotIdx?: number; launched?: boolean }
-export interface InFlight { in: true; out?: undefined; deck: Card; at: number; dur: number; open: boolean; say: string; x0?: number; y0?: number; z0?: number; r0?: number; phi0?: number; poised?: boolean; aligned?: boolean; slotIdx?: number; waitT?: number; launched?: boolean; inside?: boolean }
+export interface InFlight { in: true; out?: undefined; deck: Card; at: number; dur: number; open: boolean; say: string; x0?: number; y0?: number; z0?: number; r0?: number; phi0?: number; poised?: boolean; guide?: { at: number; duration: number; pos: Float64Array; q: Float64Array }; slotIdx: number; launched?: boolean; inside?: boolean }
 type Flight = OutFlight | InFlight;
 // A tween of one value (the card box's tuck).
 interface Tween { at: number; from: number; to: number; t: number; dur: number; ease: Ease }
@@ -55,7 +55,7 @@ export interface Card {
   // media
   playlist: Clip[] | null; player?: InstanceType<Desk['Player']>;
   // the atlas (buildAtlas)
-  atlasAt: { x: number; y: number }; uv: number[]; buv: number[]; puv: number[]; mediaUV: number[]; stampUV?: number[]; raster: OffscreenCanvas;
+  atlasAt: { x: number; y: number }; uv: number[]; buv: number[]; puv?: number[]; mediaAspect: number; mediaUV: number[]; stampUV?: number[]; raster: OffscreenCanvas;
   print?: Print | null; dev: number; // its stamp's print in the atlas, and how far it has developed (0 to 1)
   // a card box
   spot: number; spotY?: number; wait?: number; dropping?: boolean; dealOnTouch?: boolean; peekT?: number;
@@ -119,7 +119,7 @@ const sources = [...desk.root.querySelectorAll<HTMLElement>('.src')].map((el, id
 });
 // A landscape phone can be wide enough for the desk but too short for the smallest deal.
 const minDeskScale = 0.62;
-const scrollLayout = (w: number, h: number) => w < PHONE || h < REF_H * minDeskScale;
+const scrollLayout = (w: number, h: number) => !desk.studio && (w < PHONE || h < REF_H * minDeskScale);
 desk.view = { w: innerWidth, h: innerHeight, phone: scrollLayout(innerWidth, innerHeight), k: 1, docH: innerHeight, dpr: 1 };
 desk.nameBox = null; // CSS px: { x, baseline, size }
 
@@ -170,12 +170,12 @@ function cardBox(s: Card, w: number, h = 0): CardBox {
   return { w, h, media, ...cap, baseline };
 }
 // A photo card's caption lines at tw wide (design px): the title's, then the line under it; or its one line (.hand).
-const CAP_LH = () => 18 * desk.TS;
+const CAP_LH = () => 19 * desk.TS;
 function capLines(s: Card, tw: number): { lines: string[]; titled?: boolean } {
   const hand = s.el.querySelector('.hand');
   if (hand) return { lines: [hand.textContent!] };
   const title = s.el.querySelector('.cap b')!.textContent!, sub = s.el.querySelector('.cap span')!.textContent!;
-  return { lines: [...wrapLines(title, tw, font(600)), sub], titled: true };
+  return { lines: [...wrapLines(title, tw, font(600, (TOK.fs + 1) * desk.TS)), sub], titled: true };
 }
 // Photo cards are framed like instant film (Polaroid 600: 4.5 mm sides, about 6 mm on top and 22 mm below on a 107 mm
 // sheet), as fractions of the cards' shared longest side.
@@ -223,7 +223,7 @@ function layout() {
   desk.cancelInteractions?.();
   desk.endFlights(); // a new layout puts every card in its place
   for (const s of sources) s.frame = s.focus ?? s.baseFrame;
-  const vw = document.documentElement.clientWidth, vh = innerHeight;
+  const vw = desk.studio ? REF_W : document.documentElement.clientWidth, vh = desk.studio ? REF_H : innerHeight;
   const phone = scrollLayout(vw, vh);
   body.classList.toggle('phone', phone);
   body.classList.toggle('desk', !phone);

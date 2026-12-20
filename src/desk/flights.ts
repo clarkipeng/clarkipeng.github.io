@@ -1,6 +1,6 @@
 import { currentDesk } from './state.ts';
 import { REF_W, REF_H, MOTION, clamp, ANGLE } from './tunables.ts';
-import type { Card } from './layout.ts';
+import type { Card, InFlight } from './layout.ts';
 import { obb, reach, keepOut } from './bounds.ts';
 import { setMotion, stow, unstow } from './motion.ts';
 
@@ -87,6 +87,28 @@ function pileUp(region: number, own = false) {
   if (cards.length) { deck.z = ++desk.topZ; deck.dirty = true; if (!deck.tossed) desk.moveDeck(deck); }
 }
 
+// A simultaneous draw or pull removes a slot below every outstanding return.
+function takeFromPile(deck: Card, idx: number) {
+  const [card] = deck.pile.splice(idx, 1);
+  const slot = card.pileSlot ?? idx;
+  for (const o of deck.pile) if (o.pileSlot != null && o.pileSlot > slot) o.pileSlot--;
+  for (const o of sources) if (o.fly?.in && o.fly.deck === deck && o.fly.slotIdx > slot) o.fly.slotIdx--;
+  deck.dirty = true;
+  return card;
+}
+
+function seat(s: Card, f: InFlight) {
+  const { deck, slotIdx } = f;
+  const pile = deck.pile;
+  s.pileSlot = slotIdx;
+  let i = pile.length;
+  while (i && (pile[i - 1].pileSlot ?? i - 1) > slotIdx) i--;
+  pile.splice(i, 0, s);
+  [s.x, s.y, s.rot] = pilePose(deck, i, s);
+  Object.assign(s, { deck, face: 0, lift: 0, fly: null });
+  deck.dirty = true;
+}
+
 function stepFlights(dt: number) {
   if (!flights.on) return;
   flights.t += dt;
@@ -105,7 +127,7 @@ function stepFlights(dt: number) {
         if (flights.t >= k.at) {
           if ((k.deck.lidT || 0) > 0.01) { busy = true; continue; }
           const idx = Math.max(0, k.deck.pile.indexOf(s)), nBefore = Math.max(1, k.deck.pile.length);
-          if (s.deck === k.deck) { k.deck.pile.splice(idx, 1); k.deck.dirty = true; }
+          if (s.deck === k.deck) takeFromPile(k.deck, idx);
           [s.x, s.y, s.rot] = pilePose(k.deck, idx, s, k.ur);
           k.x0 = s.x; k.y0 = s.y; k.r0 = s.rot;
           s.deck = null; k.launched = true; s.z = ++desk.topZ;
@@ -118,40 +140,20 @@ function stepFlights(dt: number) {
         unstow(s); setMotion(s, { k: 'fall' });
       }
     } else {
-      const slotIdx = k.slotIdx ?? k.deck.pile.length;
+      const slotIdx = k.slotIdx;
       if (flights.t < k.at) { busy = true; continue; }
       if (!k.launched) {
         k.launched = true; s.z = ++desk.topZ;
         desk.launchFlightBody(s, slotIdx);
       }
-      const uRaw = (flights.t - k.at) / Math.max(k.dur, 0.1);
-      if (!k.poised && !k.aligned && uRaw >= 0.58) {
-        let notReady = (k.deck.lidT || 0) > 0.25;
-        if (!notReady && s.body && k.deck.body) {
-          const bd = desk.boxDims(k.deck), da = (k.deck.rot * Math.PI) / 180, dc = Math.cos(da), ds = Math.sin(da);
-          const dx = s.body.x[0] - k.deck.body.x[0], dy = s.body.x[1] - k.deck.body.x[1];
-          const lx = dc * dx + ds * dy, ly = -ds * dx + dc * dy, pw = Math.min(s.w, s.h), kv = desk.view.k;
-          notReady = s.body.x[2] > bd.D - 2 * kv || lx > -bd.W * 0.5 - pw * 0.25 || Math.abs(ly) > 12 * kv;
-        }
-        if (!notReady) k.aligned = true;
-        else if ((k.waitT = (k.waitT || 0) + dt) < 0.45) k.at += dt;
-        else k.aligned = true;
-      }
-      const u = clamp((flights.t - k.at) / Math.max(k.dur, 0.1));
-      if (u >= 0.72 && !k.inside) { k.inside = true; s.z = pileZ(k.deck, slotIdx); }
-      if (u < 1) {
+      const seated = desk.guideReturn(s, k);
+      if (k.inside) s.z = pileZ(k.deck, slotIdx);
+      if (!seated || sources.some(o => o.fly?.in && o.fly.deck === k.deck && o.fly.slotIdx < slotIdx)) {
         busy = true;
       } else {
         desk.releaseBody(s);
-        if (!k.deck.pile.includes(s)) {
-          s.pileSlot = slotIdx;
-          let ins = k.deck.pile.length;
-          while (ins > 0 && (k.deck.pile[ins - 1].pileSlot ?? (ins - 1)) > slotIdx) ins--;
-          k.deck.pile.splice(ins, 0, s);
-        }
-        [s.x, s.y, s.rot] = pilePose(k.deck, k.deck.pile.indexOf(s), s);
-        Object.assign(s, { deck: k.deck, face: 0, lift: 0, fly: null });
-        k.deck.dirty = true; k.deck.squashV = (k.deck.squashV || 0) + 8;
+        seat(s, k);
+        k.deck.squashV = (k.deck.squashV || 0) + 8;
         if (k.say) say(`${k.say} put back, ${k.deck.pile.length} card${k.deck.pile.length === 1 ? '' : 's'} in the box`);
       }
     }
@@ -164,7 +166,7 @@ function stepFlights(dt: number) {
 // Straight home onto the desk, out of its box's pile if it was in one.
 function sendHome(s: Card) {
   const d = s.deck;
-  if (d) { const i = d.pile.indexOf(s); if (i >= 0) d.pile.splice(i, 1); d.dirty = true; }
+  if (d) { const i = d.pile.indexOf(s); if (i >= 0) takeFromPile(d, i); }
   [s.x, s.y, s.rot] = homeOf(s);
   unstow(s);
 }
@@ -175,17 +177,12 @@ function endFlights(region: number | null = null) {
     const k = s.fly;
     if (!k) continue;
     desk.releaseBody(s);
-    if (k.in) {
-      if (!k.deck.pile.includes(s)) {
-        const slotIdx = k.slotIdx ?? k.deck.pile.length;
-        s.pileSlot = slotIdx;
-        let ins = k.deck.pile.length;
-        while (ins > 0 && (k.deck.pile[ins - 1].pileSlot ?? (ins - 1)) > slotIdx) ins--;
-        k.deck.pile.splice(ins, 0, s);
-      }
-      s.deck = k.deck; s.fly = null; k.deck.dirty = true; continue;
+    if (k.in) { seat(s, k); continue; }
+    if (s.deck === k.deck) {
+      const idx = k.deck.pile.indexOf(s);
+      if (idx >= 0) takeFromPile(k.deck, idx);
+      s.deck = null;
     }
-    if (s.deck === k.deck) { const idx = k.deck.pile.indexOf(s); if (idx >= 0) k.deck.pile.splice(idx, 1); s.deck = null; k.deck.dirty = true; }
     unstow(s);
     Object.assign(s, { x: k.x, y: k.y, rot: k.r, rel: 1e3 });
     placeDom(s);
@@ -215,7 +212,7 @@ function pullFromBox(deck: Card) {
   let pickIdx = deck.pile.length - 1;
   while (pickIdx >= 0 && deck.pile[pickIdx].fly) pickIdx--;
   if (pickIdx < 0) return null;
-  const [s] = deck.pile.splice(pickIdx, 1), idx = pickIdx;
+  const s = takeFromPile(deck, pickIdx), idx = pickIdx;
   desk.setHover(s, false);
   deck.dirty = true; deck.lidT = 0; deck.outFor = 0.45; deck.drawAsk = null; deck.gatherAsk = false;
   desk.moveDeck(deck);

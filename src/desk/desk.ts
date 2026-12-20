@@ -11,6 +11,7 @@
 // teardown. Its pages have their own addresses (the mockup's #research is /publications here); router.push(path, state)
 // and router.state() go through the site's router, so it keeps the history and the page title.
 
+import { mountStudio } from './studio.ts';
 import { setDesk, type Desk } from './state.ts';
 import { mountTunables, DEBUG } from './tunables.ts';
 import { mountWgsl } from './wgsl.ts';
@@ -38,6 +39,7 @@ const addEventListener = <K extends keyof WindowEventMap>(type: K, fn: (e: Windo
   window.addEventListener(type, fn, { ...opts, signal });
 const desk = { root, router, signal, addEventListener, dead: false } as Desk;
 setDesk(desk);
+if (new URLSearchParams(location.search).has('studio')) desk.studio = mountStudio(desk);
 for (const mount of [mountTunables, mountGesture, mountWgsl, mountLayout, mountTurn, mountCards, mountFlights, mountBox, mountPlayer,
   mountTextures, mountGpu, mountUniforms, mountFrame, mountProbe]) Object.assign(desk, mount());
 desk.main();

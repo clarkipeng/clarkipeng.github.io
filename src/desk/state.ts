@@ -14,6 +14,7 @@ import type { mountUniforms } from './uniforms.ts';
 import type { mountFrame } from './frame.ts';
 
 export interface State {
+  studio?: import('./studio.ts').Studio;
   root: HTMLElement;
   router: DeskRouter;
   signal: AbortSignal;
@@ -95,6 +96,7 @@ interface Parts {
   // box.ts
   placeDecks: BoxPart['placeDecks']; releaseBody: BoxPart['releaseBody']; unpinPage: BoxPart['unpinPage']; arriveDeck: BoxPart['arriveDeck']; nearDeck: BoxPart['nearDeck'];
   throwWorld: BoxPart['throwWorld']; syncSheet: BoxPart['syncSheet']; outside: BoxPart['outside']; BOX: BoxPart['BOX']; resetBox: BoxPart['resetBox']; moveDeck: BoxPart['moveDeck'];
+  guideReturn: BoxPart['guideReturn'];
   boxDims: BoxPart['boxDims']; boxLidPose: BoxPart['boxLidPose']; pileZ3: BoxPart['pileZ3']; eyeOf: BoxPart['eyeOf']; lidOf: BoxPart['lidOf']; tossedHull: BoxPart['tossedHull'];
   tallySetup: BoxPart['tallySetup']; eaten: BoxPart['eaten'];
   stepDecks: BoxPart['stepDecks']; stepThrows: BoxPart['stepThrows']; mass: BoxPart['mass'];

@@ -28,6 +28,34 @@ const deskY = (e: MouseEvent) => (desk.view.phone ? e.pageY : e.clientY);
 let cursorVx = 0, cursorVy = 0, lastCx = -1e4, lastCy = -1e4, lastCt = 0, pointerMoved = false;
 let dwellCard: Card | null = null, dwellT = 0, lockedCard: Card | null = null;
 let grabbing = false;
+// Show each gesture once, after a deliberate pause. The drop target stays visible until release.
+const hint = desk.root.appendChild(document.createElement('div'));
+hint.className = 'gesture-hint';
+hint.setAttribute('aria-hidden', 'true');
+const hinted = new Set<string>();
+let hintText = '';
+function showHint(text = '', anchor?: Card) {
+  if (text === hintText) return;
+  hintText = text;
+  hint.classList.toggle('on', !!text);
+  if (!text || !desk.mouse) return;
+  hint.textContent = text;
+  // Keep the preview unobstructed. Read geometry just once, when the hint first appears.
+  const rect = anchor?.el.getBoundingClientRect();
+  const x = rect ? rect.left + rect.width / 2 : desk.mouse.x;
+  const y = rect ? (rect.bottom + 44 < desk.view.h ? rect.bottom + 8 : rect.top - 36) : desk.mouse.y + 22;
+  hint.style.left = clamp(x, 110, desk.view.w - 110) + 'px';
+  hint.style.top = clamp(y, 8, desk.view.h - 36) + 'px';
+}
+function gestureHint(s: Card | null) {
+  if (!s || !desk.mouse || reduced || gesture.on || turn.on || desk.flights.on || s.flipTo || s.flipActive ||
+      dwellT < 0.7 || dwellT > 2.8 || (!s.more && (!s.backEl || away(s)))) return showHint();
+  const text = s.more ? (s.pile.length ? 'Click or drag to draw a card' : 'Click to gather the cards')
+    : hinged(s) ? 'Peel up from the bottom' : 'Click to flip · Drag to move';
+  if (hintText !== text && hinted.has(text)) return showHint();
+  hinted.add(text);
+  showHint(text, s);
+}
 const PPOS = new Float64Array(3), PROT = new Float64Array(9), CPOS = new Float64Array(3), CROT = new Float64Array(9);
 let pickFrame = -1, pickX = NaN, pickY = NaN, pickCached: PickHit | null = null;
 signal.addEventListener('abort', () => { desk.root.style.cursor = ''; });
@@ -211,6 +239,7 @@ function syncCursor(pick?: PickHit | null) {
 
 desk.mouse = null;
 addEventListener('pointermove', (e) => {
+  if (desk.studio) return;
   const x = deskX(e), y = deskY(e), now = performance.now() / 1000, dt = Math.max(1 / 240, now - lastCt);
   if (lastCt > 0 && dt < 0.1) { cursorVx = (x - lastCx) / dt; cursorVy = (y - lastCy) / dt; } else { cursorVx = cursorVy = 0; }
   lastCx = cursor.x = x; lastCy = cursor.y = y; lastCt = now;
@@ -222,7 +251,7 @@ addEventListener('pointermove', (e) => {
     cursor.amt = 1;
   }
 }, { passive: true });
-document.documentElement.addEventListener('pointerleave', () => { desk.mouse = null; syncCursor(null); }, { signal });
+document.documentElement.addEventListener('pointerleave', () => { desk.mouse = null; showHint(); syncCursor(null); }, { signal });
 
 function rayCard(s: Card, clientX: number, clientY: number) {
   const b = s.body;
@@ -246,6 +275,7 @@ function unproj(region: number, clientX: number, clientY: number, z: number): [n
 
 function syncHover(dt = 0) {
   if (desk.view.phone || desk.probeKey || grabbing || sources.some((o) => o.motion.k === 'drag' || o.ch?.hand)) {
+    showHint(!desk.view.phone && desk.mouse && grabbing && sources.some(s => s.over && s.motion.k === 'drag') ? 'Release to put back' : '');
     if (desk.gpu && !desk.view.phone) syncCursor(null);
     return;
   }
@@ -266,13 +296,14 @@ function syncHover(dt = 0) {
   if (desk.gpu && !desk.view.phone) syncCursor(pick);
   const lockBusy = lockedCard && (lockedCard.flipActive || lockedCard.motion.k === 'fall' || (hinged(lockedCard) && lockedCard.ch && !lockedCard.ch.rest));
   if (lockedCard && !lockBusy && (!lockedCard.flipTo || over !== lockedCard)) lockedCard = null;
-  if (!over || over.more || over === lockedCard) {
+  if (!over || over === lockedCard) {
     dwellCard = null; dwellT = 0;
   } else if (over !== dwellCard) {
     dwellCard = over; dwellT = 0;
   } else {
     dwellT += dt;
   }
+  gestureHint(dwellCard);
   const active = over && !over.more && over !== lockedCard && (over.hoverOn || dwellT >= HOVER_DWELL) ? over : null;
   for (const s of sources) setHover(s, s === active);
 }
@@ -289,6 +320,7 @@ function setHover(s: Card, on: boolean) {
 for (const s of sources) {
   const hit = s.hit;
   hit.addEventListener('click', (e) => {
+    if (desk.studio) return;
     if (!desk.gpu || !desk.view.phone) return;
     e.preventDefault();
     if (away(s)) return;
@@ -311,6 +343,7 @@ for (const s of sources) {
 function cancelInteractions() {
   gesture.cancel(); // the live press, a card's, a chip's or the page corner's, ends through its own path
   grabbing = false;
+  showHint();
   dwellCard = lockedCard = null; dwellT = 0;
   for (const s of sources) {
     if (s.body) s.body.grab = null;
@@ -328,6 +361,8 @@ function cancelInteractions() {
 
 // Unified desktop WebGPU 3D pointer & click routing through pick3D (chips, 3D card box + lid, 3D sticky note, 3D cards, bare paper).
 addEventListener('pointerdown', (e) => {
+  if (desk.studio) return;
+  showHint();
   if (desk.view.phone || !desk.gpu || reduced || e.button !== 0 || turn.on || gesture.on) return;
   if (isUiOverlay(e.target as Element | null)) return;
   const pick = pick3D(e.clientX, e.clientY);
@@ -438,6 +473,7 @@ addEventListener('pointerdown', (e) => {
   const end = (up: PointerEvent | null) => {
     grabbing = false;
     const cancelled = !up;
+    showHint();
     if (press.peeling) {
       if (s.ch) {
         s.ch.hand = undefined; s.ch.rest = false;
@@ -480,6 +516,7 @@ addEventListener('pointerdown', (e) => {
 });
 
 addEventListener('click', (e) => {
+  if (desk.studio) return;
   if (!desk.gpu || desk.view.phone || e.button !== 0) return;
   if (turn.on || isUiOverlay(e.target as Element | null)) return;
   const pick = pick3D(e.clientX, e.clientY);

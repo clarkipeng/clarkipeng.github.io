@@ -78,13 +78,13 @@ async function initGpu() {
     const pipe3D = (layout: GPUPipelineLayout, m: GPUShaderModule, vs: string, fs: string, depthWriteEnabled: boolean, blend?: GPUBlendState) =>
       device.createRenderPipelineAsync({
         layout,
-        vertex: { module: m, entryPoint: vs },
+        vertex: { module: m, entryPoint: vs, constants: { viewMode: desk.studio ? 1 : 0 } },
         fragment: {
           module: m,
           entryPoint: fs,
           targets: [
             { format: srgbFmt, blend, writeMask: blend ? 0x7 : 0xf },
-            { format: 'rg8unorm', writeMask: blend ? 0x0 : 0xf },
+            { format: desk.studio ? 'rgba8unorm' : 'rg8unorm', writeMask: blend ? 0x0 : 0xf },
           ],
         },
         depthStencil: { format: 'depth24plus', depthWriteEnabled, depthCompare: 'less' },
@@ -120,7 +120,7 @@ async function initGpu() {
       pageOpaquePipe, pageFringePipe,
       objOpaquePipe, objFringePipe, objShadowPipe,
       vidOpaquePipe, vidFringePipe,
-      grainPipe, lightPipe, postPipe, chipR,
+      grainPipe, lightPipe, postPipe, chipR, studioRender,
     ] = await Promise.all([
       comp(GAP_WGSL), comp(E_WGSL), comp(AGENT_WGSL), comp(DIFFUSE_WGSL), comp(FORCE_WGSL),
       pipe3D(pageLayout, pageMod, 'vsPage', 'fsPage', true),
@@ -131,6 +131,7 @@ async function initGpu() {
       pipe3D(vidLayout, vidMod, 'vsObj', 'fsObj', true),
       pipe3D(vidLayout, vidMod, 'vsObj', 'fsObj', false, alphaBlend),
       grainP, lightP, postP, createChipRenderer(device, srgbFmt),
+      desk.studio ? import('./studio-render.ts').then(m => m.createStudioRenderer(desk.studio!, device, srgbFmt, uniform, pageLayout, pageMod, objLayout, objMod)) : null,
     ]);
     const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
     const wrapSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' });
@@ -141,7 +142,7 @@ async function initGpu() {
       }
     });
     return {
-      device, ctx, format, srgbFmt, uniform, postUniform, sampler, wrapSampler, chipR, pageBGL, objBGL, vidBGL, lightBGL, postBGL,
+      device, ctx, format, srgbFmt, studioRender, uniform, postUniform, sampler, wrapSampler, chipR, pageBGL, objBGL, vidBGL, lightBGL, postBGL,
       gapPipe, ePipe, agentPipe, diffusePipe, forcePipe, grainPipe, lightPipe, postPipe,
       pageOpaquePipe, pageFringePipe,
       objOpaquePipe, objFringePipe, objShadowPipe,
@@ -156,7 +157,7 @@ async function initGpu() {
 function createShared(g: Gpu, prevPaper?: GPUTexture) {
   const { device, srgbFmt } = g;
   const cap = desk.view.phone ? 5.5e6 : 6.0e6;
-  let dev = Math.min(devicePixelRatio || 1, 2);
+  let dev = desk.studio ? 2 : Math.min(devicePixelRatio || 1, 2);
   const cssH = desk.view.phone ? desk.view.docH : desk.view.h;
   if (desk.view.w * cssH * dev * dev > cap) dev = Math.sqrt(cap / (desk.view.w * cssH));
   const maxDim = device.limits.maxTextureDimension2D;
@@ -170,7 +171,7 @@ function createShared(g: Gpu, prevPaper?: GPUTexture) {
   const LW = Math.max(1, Math.ceil(CW / (2 * dev))), LH = Math.max(1, Math.ceil(CH / (2 * dev)));
   const paper = prevPaper ?? device.createTexture({ size: [512, 512], format: 'rgba8unorm', usage: 0x04 | 0x10 });
   const scene = device.createTexture({ size: [CW, CH], format: g.format, viewFormats: [srgbFmt], usage: 0x04 | 0x10 });
-  const mat = tex('rg8unorm', 0x04 | 0x10), depth = tex('depth24plus', 0x04 | 0x10);
+  const mat = tex(desk.studio ? 'rgba8unorm' : 'rg8unorm', 0x04 | 0x10), depth = tex('depth24plus', 0x04 | 0x10);
   const light = device.createTexture({ size: [LW, LH], format: 'rgba16float', usage: 0x04 | 0x10 });
   const forceOut = device.createBuffer({ size: FORCE_BYTES, usage: SB.STORAGE | 0x04 });
   const forceRead = [0, 1].map(() => device.createBuffer({ size: FORCE_BYTES, usage: 0x01 | SB.COPY_DST }));
@@ -195,11 +196,11 @@ function createSim(g: Gpu, page: number) {
   const H = Math.max(1, Math.min(maxDim, Math.floor(maxPixels / W), Math.round(cssH * res))), dpr = W / desk.view.w;
   const tex = (w: number, h: number, format: GPUTextureFormat, usage: number) => device.createTexture({ size: [w, h], format, usage });
   const TU = { COPY_DST: 0x02, TEXTURE: 0x04, STORAGE: 0x08, RENDER: 0x10 };
-  const trail = [0, 1].map(() => tex(W, H, 'rgba16float', TU.TEXTURE | TU.STORAGE));
-  const gap = [0, 1].map(() => tex(W, H, 'rgba16float', TU.TEXTURE | TU.STORAGE));
+  const trail = [0, 1].map(() => tex(W, H, 'rgba16float', TU.TEXTURE | TU.STORAGE | GPUTextureUsage.COPY_SRC));
+  const gap = [0, 1].map(() => tex(W, H, 'rgba16float', TU.TEXTURE | TU.STORAGE | GPUTextureUsage.COPY_SRC));
   const EW = Math.ceil(W / 2), EH = Math.ceil(H / 2);
-  const etex = [0, 1].map(() => tex(EW, EH, 'rgba16float', TU.TEXTURE | TU.STORAGE));
-  const dep = device.createBuffer({ size: W * H * 4, usage: SB.STORAGE });
+  const etex = [0, 1].map(() => tex(EW, EH, 'rgba16float', TU.TEXTURE | TU.STORAGE | GPUTextureUsage.COPY_SRC));
+  const dep = device.createBuffer({ size: W * H * 4, usage: SB.STORAGE | GPUBufferUsage.COPY_SRC });
   const ref = refAgents(desk.view.w, cssH);
   const n = Math.min(Math.floor(maxBuf / 16), maxWg * 128, Math.max(6000, Math.round(T.agents * 1.9)), Math.round(ref * Q.tier.cap));
   const origin = page * desk.view.w;
@@ -222,7 +223,7 @@ function createSim(g: Gpu, page: number) {
     uInit[o + 2] = toF16((Math.random() - 0.5) * 6.2831853);
     uInit[o + 3] = packedInk0;
   }
-  const agents = device.createBuffer({ size: initBuf.byteLength, usage: SB.STORAGE | SB.COPY_DST });
+  const agents = device.createBuffer({ size: initBuf.byteLength, usage: SB.STORAGE | SB.COPY_DST | GPUBufferUsage.COPY_SRC });
   device.queue.writeBuffer(agents, 0, initBuf);
 
   let mask: GPUTexture;
@@ -294,17 +295,29 @@ function createSim(g: Gpu, page: number) {
     device.queue.writeTexture({ texture: mask }, new Uint8Array(4), { bytesPerRow: 4 }, [1, 1]);
   }
 
+  return bindSim(g, desk.shared!, { page, origin, W, H, EW, EH, n, ref, dpr, trail, gap, etex, dep, agents, mask, maskW, maskH, parity: 0, t: 0, warm: 0, gapDirty: 3 });
+}
+return { initGpu, createShared, createSim, Q };
+}
+
+type Fields = {
+  page: number; origin: number; W: number; H: number; EW: number; EH: number; n: number; ref: number; dpr: number;
+  trail: GPUTexture[]; gap: GPUTexture[]; etex: GPUTexture[]; dep: GPUBuffer; agents: GPUBuffer; mask: GPUTexture;
+  maskW: number; maskH: number; parity: number; t: number; warm: number; gapDirty: number;
+};
+
+export function bindSim(g: Gpu, shared: Shared, fields: Fields) {
+  const { device } = g;
+  const { trail, gap, etex, dep, agents } = fields;
   const bg = (pipe: GPUComputePipeline, entries: GPUBindingResource[]) => device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: entries.map((r, i) => ({ binding: i, resource: r })) });
   const U0 = { buffer: g.uniform };
   const view_ = (t: GPUTexture) => t.createView();
   return {
-    page, origin, W, H, EW, EH, n, ref, dpr, trail, gap, etex, dep, agents, mask, maskW, maskH, parity: 0, t: 0, warm: 0, gapDirty: 3,
+    ...fields,
     gapBG: [0, 1].map((p) => bg(g.gapPipe, [U0, view_(gap[p]), view_(gap[1 - p])])),
     eBG: [0, 1].map((p) => bg(g.ePipe, [U0, view_(etex[p]), view_(etex[1 - p]), view_(gap[1 - p]), view_(trail[p])])),
-    agentBG: [0, 1].map((p) => bg(g.agentPipe, [U0, { buffer: agents }, { buffer: dep }, view_(trail[p]), view_(etex[1 - p]), view_(gap[1 - p]), desk.shared!.lightView])),
+    agentBG: [0, 1].map((p) => bg(g.agentPipe, [U0, { buffer: agents }, { buffer: dep }, view_(trail[p]), view_(etex[1 - p]), view_(gap[1 - p]), shared.lightView])),
     diffuseBG: [0, 1].map((p) => bg(g.diffusePipe, [U0, { buffer: dep }, view_(trail[p]), view_(trail[1 - p])])),
-    forceBG: [0, 1].map((p) => bg(g.forcePipe, [U0, view_(trail[1 - p]), { buffer: desk.shared!.forceOut }])),
+    forceBG: [0, 1].map((p) => bg(g.forcePipe, [U0, view_(trail[1 - p]), { buffer: shared.forceOut }])),
   };
-}
-return { initGpu, createShared, createSim, Q };
 }

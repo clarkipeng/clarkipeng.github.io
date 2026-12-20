@@ -1,4 +1,5 @@
 import { currentDesk } from './state.ts';
+import { STUDIO_FLOATS } from './studio.ts';
 import { EYE_F } from './camera.ts';
 import { MAX, lin, clamp, lerp, hexRGB, smooth, NAME_INK, PAGE_NAMES, CORNER, LAND } from './tunables.ts';
 import type { Card } from './layout.ts';
@@ -26,13 +27,13 @@ const G_HEAD = 22, VU_OFF = (G_HEAD + MAX / 4) * 4, CARD0 = G_HEAD + MAX / 4 + 1
 const CHIP_OFF = (CARD0 + MAX * CARD_VEC4) * 4, CHIP_VEC4 = 1 + NCH * 2;
 // Float offset of a card's block, and the slots read back outside the writer (frame's draw counts, the fade probe, the test).
 const cardAt = (id: number) => (CARD0 + id * CARD_VEC4) * 4;
-const G_AT = { fade: 34, boxQuads: 46, drawLen: 47, note: 71 } as const;
 const CARD_AT = { hd: 10, media: 16, cx: 43, cy: 47, cz: 51 } as const;
 const SHEET_OFF = CHIP_OFF + CHIP_VEC4 * 4, SHEET_F = (2 + NS_PAGE) * 4;
 const BOXQ_OFF = SHEET_OFF + SHEET_F, BOXQ_F = MAX_BOXQ * 16;
 const NOTE_OFF = BOXQ_OFF + BOXQ_F, NOTE_F = (1 + NS + 1) * 4;
 const PSTY_OFF = NOTE_OFF + NOTE_F, PSTY_F = 6 * 4;
-const U = new Float32Array(PSTY_OFF + PSTY_F);
+const G_AT = { fade: 34, boxQuads: 46, drawLen: 47, note: 71, video: VU_OFF, sheet: SHEET_OFF, box: BOXQ_OFF, notePoints: NOTE_OFF + 4, studio: PSTY_OFF + PSTY_F } as const;
+const U = new Float32Array(G_AT.studio + STUDIO_FLOATS);
 
 const stM = new Float64Array(NS_PAGE);
 function writeSheets() {
@@ -171,6 +172,14 @@ function cardUniform(s: Card, sm: Sim, stepping: boolean, hold: boolean, dpr: nu
     th = Math.atan2(-BROT[1], BROT[4]);
   }
 
+  // The study props one print up around its bottom edge, leaving the physics pose intact.
+  if (desk.studio?.lift && s.key === 'slime' && !s.deck && !s.fly && !s.wait) {
+    const angle = 0.54, k = Math.cos(angle), rise = Math.sin(angle);
+    sx += vx * (1 - k) * s.h / 2; sy += vy * (1 - k) * s.h / 2;
+    vx *= k; vy *= k; vz = -rise * sc;
+    const dz = rise * s.h / 2;
+    cz += dz; czPhys += dz; z += dz;
+  }
   const invSc2 = 1 / (sc * sc);
   const rx = (uy * vz - uz * vy) * invSc2, ry = (uz * vx - ux * vz) * invSc2, rz = (ux * vy - uy * vx) * invSc2;
   const invNl = 1 / (Math.hypot(rx, ry, rz) || 1);
@@ -306,7 +315,7 @@ function writeUniforms(g: Gpu, sm: Sim = desk.sim!, hold = false, stepping = fal
   }
 
   // Sort active page's on-desk cards first (for GAP_WGSL & AGENT_WGSL), then pile cards & thrown cards from outgoing page.
-  const sx = desk.view.phone ? 0 : s === desk.sim ? cam.x : s.origin, sy = 0;
+  const sx = desk.view.phone ? 0 : s.page === desk.sim?.page ? cam.x : s.origin, sy = 0;
   simCardsBuf.length = 0;
   extraCardsBuf.length = 0;
   for (let i = 0; i < sources.length; i++) {
@@ -315,7 +324,7 @@ function writeUniforms(g: Gpu, sm: Sim = desk.sim!, hold = false, stepping = fal
       const r = Math.hypot(x.w, x.h) / 2 + 100 * SHADOW_SOFT;
       if (x.x + r > sx && x.x - r < sx + cssW && x.y + r > sy && x.y - r < sy + cssH) simCardsBuf.push(x);
     }
-    if (s === desk.sim && !x.more && !x.lid && !x.gone) {
+    if (s.page === desk.sim?.page && !x.more && !x.lid && !x.gone) {
       if (x.tossed || (turn.on && x.region === turn.from && !x.deck && !x.fly)
         || (x.fly && !flyLanding(x) && (desk.view.phone || x.region === s.page || (turn.on && x.region === turn.from)))
         || (x.deck && !x.deck.gone && (x.deck.tossed || x.deck.region === s.page || (turn.on && x.deck.region === turn.from)))) {
@@ -349,8 +358,8 @@ function writeUniforms(g: Gpu, sm: Sim = desk.sim!, hold = false, stepping = fal
     U.set(noteProfile(noteCard), NOTE_OFF + 4);
   }
 
-  const nBoxQuads = s === desk.sim ? writeBoxes(s.page) : 0, vs = desk.videoSrc, va = vs?.player!.a;
-  const vu = vs && va ? coverRect((va.videoWidth || 16) / (va.videoHeight || 9), vs.media!.w / vs.media!.h, vs.frame, vs.contain) : DEFAULT_VU;
+  const nBoxQuads = s.page === desk.sim?.page ? writeBoxes(s.page) : 0, vs = desk.videoSrc, va = vs?.player!.a;
+  const vu = vs && va ? coverRect((va.videoWidth || 16) / (va.videoHeight || 9), vs.mediaAspect, vs.frame, vs.contain) : DEFAULT_VU;
 
   const drawLen = drawListBuf.length;
   let inkMask = 0;
@@ -375,7 +384,7 @@ function writeUniforms(g: Gpu, sm: Sim = desk.sim!, hold = false, stepping = fal
   U[36] = T.landH; U[37] = eyeX; U[38] = eyeY; U[39] = EYE_F;
   U[40] = T.landBurst; U[41] = LAND.decay; U[42] = T.hoverE; U[43] = T.cursorE;
   U[44] = st.soft; U[45] = st.grain; U[G_AT.boxQuads] = nBoxQuads; U[G_AT.drawLen] = drawLen;
-  U[48] = T.relief; U[49] = !desk.view.phone && (turn.on ? s.page === turn.from : s === desk.sim) ? 1 : 0; U[50] = inkMask; U[51] = st.opacity;
+  U[48] = T.relief; U[49] = !desk.view.phone && (turn.on ? s.page === turn.from : s.page === desk.sim?.page) ? 1 : 0; U[50] = inkMask; U[51] = st.opacity;
   U[52] = SHADOW_SOFT; U[53] = T.shadow; U[54] = LAND.release; U[55] = sh.vidTrcFix ?? 0;
   U[56] = T.photo; U[57] = T.ridgeW * d; U[58] = cssW; U[59] = s.t;
   U[60] = stBg[0]; U[61] = stBg[1]; U[62] = stBg[2]; U[63] = cssH;
@@ -412,6 +421,7 @@ function writeUniforms(g: Gpu, sm: Sim = desk.sim!, hold = false, stepping = fal
   }
   U[75] = (s.gapDirty ?? 3) > 0 ? 1 : 0;
   writeSheets();
+  desk.studio?.write(U, G_AT.studio);
   g.device.queue.writeBuffer(g.uniform, 0, U);
 }
 

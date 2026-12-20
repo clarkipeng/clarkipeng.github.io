@@ -111,9 +111,7 @@ fn toWorld(l: vec2f, z: f32) -> vec3f {
   return vec3f(dot(b.r0.xyz, p) + b.r0.w, dot(b.r1.xyz, p) + b.r1.w, dot(b.r2.xyz, p) + b.r2.w);
 }
 fn corner(vi: u32, half: f32) -> vec2f {
-  var cs = array<vec2u, 6>(vec2u(0u, 0u), vec2u(1u, 0u), vec2u(0u, 1u), vec2u(0u, 1u), vec2u(1u, 0u), vec2u(1u, 1u));
-  let q = vi / 6u; let c = cs[vi % 6u];
-  return (vec2f(f32(q % ${G}u + c.x), f32(q / ${G}u + c.y)) / ${G}.0 * 2.0 - 1.0) * half;
+  return (vec2f(f32(vi % ${G + 1}u), f32(vi / ${G + 1}u)) / ${G}.0 * 2.0 - 1.0) * half;
 }
 
 struct VO { @builtin(position) pos: vec4f, @location(0) l: vec2f, @location(1) z: f32, @location(2) @interpolate(flat) i: u32 };
@@ -254,6 +252,15 @@ export async function createChipRenderer(device: GPUDevice, format: GPUTextureFo
     mk('vsShadow', 'fsShadow', shdBlend, false),
   ]);
   const U = new Float32Array((HEAD_VEC4 + NCH * BODY_VEC4) * 4);
+  // All three passes share a grid. Keep the original diagonal and winding at every cell.
+  const indexCount = G * G * 6;
+  const grid = device.createBuffer({ size: indexCount * 2, usage: GPUBufferUsage.INDEX, mappedAtCreation: true });
+  const indices = new Uint16Array(grid.getMappedRange());
+  for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
+    const a = y * (G + 1) + x, b = a + G + 1;
+    indices.set([a, a + 1, b, b, a + 1, b + 1], (y * G + x) * 6);
+  }
+  grid.unmap();
   const ubuf = device.createBuffer({ size: U.byteLength, usage: 0x40 | 0x08 });
   const masks = device.createTexture({ size: [CN, CN, NCH], format: 'rgba8unorm', usage: 0x04 | 0x02 });
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
@@ -286,6 +293,7 @@ export async function createChipRenderer(device: GPUDevice, format: GPUTextureFo
   }
 
   function prepare(world: Chips, { phone, page, turnFrom, cssW, cssH, eyeX, eyeY, T }: { phone: boolean; page: number; turnFrom: number; cssW: number; cssH: number; eyeX: number; eyeY: number; T: Record<LookKey, number> }) {
+    if (!world.bodies.length) { liveCount = 0; return 0; }
     const bodies = world.bodies.filter((b) => b.m > 0 && b.box && (phone || b.chip.region === page || b.chip.region === turnFrom)).slice(0, NCH);
     liveCount = bodies.length;
     if (!liveCount) return 0;
@@ -331,7 +339,8 @@ export async function createChipRenderer(device: GPUDevice, format: GPUTextureFo
     if (!liveCount) return;
     pass.setPipeline(phase === 'opaque' ? opaquePipe : phase === 'shadow' ? shadowPipe : fringePipe);
     pass.setBindGroup(0, bg);
-    pass.draw(G * G * 6, liveCount, 0, phase === 'fringe' ? NCH : 0);
+    pass.setIndexBuffer(grid, 'uint16');
+    pass.drawIndexed(indexCount, liveCount, 0, 0, phase === 'fringe' ? NCH : 0);
   }
 
   return { prepare, draw };

@@ -433,7 +433,7 @@ export function createChips(P: ChipTunables, world: () => World) {
     if (sw <= 0) return false;
     mx /= sw; my /= sw;
     const R = b.S.R, ax = mx + Math.max(-0.35 * R, Math.min(0.35 * R, lx - mx)), ay = my + Math.max(-0.35 * R, Math.min(0.35 * R, ly - my));
-    const gen = (b.fractures = (b.fractures || 0) + 1), r = rng(b.S.seed ^ (gen * 0x9e37));
+    const gen = (b.fractures || 0) + 1, r = rng(b.S.seed ^ (gen * 0x9e37));
     const ang = Math.hypot(lx - mx, ly - my) > 3 ? Math.atan2(ly - my, lx - mx) + Math.PI / 2 + (r() - 0.5) * 0.7 : r() * Math.PI;
     const nx = Math.cos(ang), ny = Math.sin(ang), ph1 = r() * 6.28, ph2 = r() * 6.28;
     const prevLo = b.lo.slice(), prevHi = b.hi.slice(), prevCrumb = b.crumb.slice();
@@ -449,6 +449,8 @@ export function createChips(P: ChipTunables, world: () => World) {
       b.lo.set(prevLo); b.hi.set(prevHi); b.crumb.set(prevCrumb);
       return false;
     }
+    b.fractures = gen;
+    for (const child of out) { child.fractures = gen; child.cutT = clock; }
     b.props(W, P);
     bodies.push(...out);
     const wnx = b.R[0] * nx + b.R[1] * ny, wny = b.R[3] * nx + b.R[4] * ny;
@@ -468,8 +470,7 @@ export function createChips(P: ChipTunables, world: () => World) {
       if (!b.landed && !b.sleep && b.p.touch && zspan(b)[0] < 8) { b.landed = true; b.landT = clock; }
       if (!b.p.grab && b.landed && clock - b.landT > 0.25 && b.p.hitJ > 220 && b.solidCols >= CHIP.crumbs * 2.2 && clock - b.cutT >= 0.28) {
         const R = b.R, dx = b.p.hitAt[0] - b.x[0], dy = b.p.hitAt[1] - b.x[1], dz = b.p.hitAt[2] - b.x[2];
-        b.cutT = clock;
-        fracture(b, R[0] * dx + R[3] * dy + R[6] * dz + b.c[0], R[1] * dx + R[4] * dy + R[7] * dz + b.c[1]);
+        if (fracture(b, R[0] * dx + R[3] * dy + R[6] * dz + b.c[0], R[1] * dx + R[4] * dy + R[7] * dz + b.c[1])) b.cutT = clock;
       }
     }
     clock += dt;

@@ -87,7 +87,7 @@ export interface World {
   move(b: Body, x: ArrayLike<number>, q: ArrayLike<number>, dt: number): void;
   advance(t: number): void;
   eachContact(fn: (b: Body, p: Float64Array, n: Float64Array) => void): void;
-  pose(b: Body, pos: Float64Array, rot: Float64Array): void;
+  pose(b: Body, pos: Float64Array, rot: Float64Array, quat?: Float64Array): void;
 }
 export interface Shape {
   points: Float64Array;
@@ -174,12 +174,13 @@ export function createWorld({ hz = 240, iters = 6, pushIters = 3 } = {}): World 
     alpha = Math.min(1, Math.max(0, (t - time) / h));
   };
   // The interpolated pose: position (3) and rotation (9, row major, body to world).
-  world.pose = (b, pos, rot) => {
+  world.pose = (b, pos, rot, quat) => {
     const a = alpha, q = b.q, p = b.pq, s = q[0] * p[0] + q[1] * p[1] + q[2] * p[2] + q[3] * p[3] < 0 ? -1 : 1;
     for (let i = 0; i < 3; i++) pos[i] = b.px[i] + (b.x[i] - b.px[i]) * a;
     const w = p[0] * s + (q[0] - p[0] * s) * a, x = p[1] * s + (q[1] - p[1] * s) * a, y = p[2] * s + (q[2] - p[2] * s) * a, z = p[3] * s + (q[3] - p[3] * s) * a;
     const l = Math.sqrt(w * w + x * x + y * y + z * z);
     qmat(w / l, x / l, y / l, z / l, rot);
+    if (quat) { quat[0] = w / l; quat[1] = x / l; quat[2] = y / l; quat[3] = z / l; }
   };
   // Each contact of the last step (for a debug view): its body, its point (where the step began) and its normal (world;
   // scratch arrays).

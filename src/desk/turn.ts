@@ -1,5 +1,7 @@
 import { currentDesk } from './state.ts';
 import { clamp, smooth, lerp, EASES, CORNER } from './tunables.ts';
+import { project } from './camera.ts';
+import { NS_PAGE } from './uniforms.ts';
 import type { Card } from './layout.ts';
 
 type Turn = { on: boolean; mode: string; t: number; dur: number; d0: number; d1: number; d: number; start: number; target: number; a: number; from: number; to: number;
@@ -199,28 +201,42 @@ function hull(pts: Poly) {
   return h;
 }
 function clipLinks() {
-  const st = linksEl.style, drawn = sources.flatMap((s) => (s.tossed ? [desk.tossedHull(s)] : []));
-  if (desk.view.phone || !turn.links || (turn.on ? turn.from && turn.to : !drawn.length || desk.page)) { st.clipPath = st.translate = ''; return; }
+  const st = linksEl.style;
+  if (desk.view.phone || !turn.links || (!turn.on && (desk.page || !sources.some(s => s.tossed)))) {
+    if (st.clipPath || st.translate) st.clipPath = st.translate = '';
+    return;
+  }
+  const drawn = sources.flatMap((s) => (s.tossed ? [desk.tossedHull(s)] : []));
   const out = turn.on && turn.from === 0, { left: L, top: Tp, width: w, height: h } = turn.links; // on screen at L, Tp
   const rect = [[0, 0], [w, 0], [w, h], [0, h]], fmt = (poly: Poly) => poly.map(([u, v]) => `${u.toFixed(1)} ${v.toFixed(1)}`).join(' L ');
   let shown = rect;
   const holes: Poly[] = drawn.map((h) => h.map(([x, y]) => [x - L, y - Tp]));
   if (turn.on) {
-    const [dx, dy] = dirOf(turn.a), R = rollR(turn.d), d = turn.d;
-    const X = ([u, v]: Pt) => dx * (L + u - desk.view.w) + dy * (Tp + v - desk.view.h); // from the page's corner along the fold's direction
-    const sh = desk.phys ? desk.syncSheet() : null;
-    const hasSh = !!sh && sh.reach >= 0 && sh.low < 1e5;
-    if (!out) {
-      const cutIn = hasSh ? sh!.low : d - R;
-      shown = clipPoly(rect, (p) => cutIn - X(p));
-    } else {
-      const foldX = hasSh ? sh!.reach : d;
-      shown = clipPoly(rect, (p) => X(p) - foldX);
-      if (hasSh && sh!.low < foldX - 0.5) {
-        const page = [[-L, -Tp], [desk.view.w - L, -Tp], [desk.view.w - L, desk.view.h - Tp], [-L, desk.view.h - Tp]];
-        holes.unshift(clipPoly(clipPoly(page, (p) => foldX - X(p)), (p) => X(p) - sh!.low));
+    // Read the same material stations and camera as vsPage, including the off-axis page corners.
+    // The links stay on the flat part. Only a lifted strip actually over the nav can cover them.
+    const { U, G_AT, view } = desk, o = G_AT.sheet, c = -U[o], s = -U[o + 1], W = view.w, H = view.h;
+    const [ex, ey] = desk.eyeOf();
+    let flat = 0, prev: Poly = [];
+    for (let i = 0; i < NS_PAGE; i++) {
+      const j = o + 8 + i * 4, x = U[j], z = U[j + 1], m = U[j + 2];
+      const lifted = z > 0.15 || Math.abs(x - m) > 0.6;
+      if (!lifted && !prev.length) continue;
+      const edge = (v: number) => {
+        const [px, py] = project(ex, ey, W - c * x + s * v, H - s * x - c * v, z);
+        return [px - L, py - Tp];
+      };
+      const lo = edge(Math.max((m * c - W) / s, -m * s / c));
+      const hi = edge(Math.min(m * c / s, (H - m * s) / c));
+      if (prev.length) {
+        const strip = [prev[0], prev[1], hi, lo];
+        if (!strip.every(p => p[0] < 0) && !strip.every(p => p[0] > w) &&
+            !strip.every(p => p[1] < 0) && !strip.every(p => p[1] > h)) holes.push(hull(strip));
       }
+      flat = m;
+      if (!lifted) break;
+      prev = [lo, hi];
     }
+    shown = clipPoly(rect, ([u, v]) => (out ? 1 : -1) * (c * (W - L - u) + s * (H - Tp - v) - flat));
   }
   let vis = shown.length > 2 ? [shown] : [];
   for (const hole of holes) {
