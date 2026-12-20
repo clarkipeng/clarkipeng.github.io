@@ -36,8 +36,8 @@ function boxLidPose(d: Card, sc = 1) {
 
 function placeDecks() {
   for (const s of sources) if (s.more && !desk.view.phone) {
-    const t = BOX_T * (s.k || 1), sy = 0.36 * desk.view.h;
-    Object.assign(s, { spot: (s.region + 1) * desk.view.w - DECK_SHOW * s.w + s.w / 2 - 0.38 * t, spotY: sy, home: -2, dirty: true });
+    const t = BOX_T * (s.k || 1), { sy = 0, sh = desk.view.h } = desk.view, boxY = sy + 0.36 * sh;
+    Object.assign(s, { spot: (s.region + 1) * desk.view.w - DECK_SHOW * s.w + s.w / 2 - 0.38 * t, spotY: boxY, home: -2, dirty: true });
     s.pile ??= [];
     resetBox(s);
   }

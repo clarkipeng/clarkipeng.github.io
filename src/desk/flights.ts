@@ -11,7 +11,8 @@ const { reduced, holdPage, T, sources, placeDom, next, turn } = desk;
 function homeOf(s: Card): [number, number, number] {
   const { x, y, r } = s.slot!;
   if (s.landing) return [...s.landing, r];
-  return [(s.region + x / REF_W) * desk.view.w, (y / REF_H) * desk.view.h, r];
+  const { w, sx = 0, sy = 0, sw = w, sh = desk.view.h } = desk.view;
+  return [s.region * w + sx + (x / REF_W) * sw, sy + (y / REF_H) * sh, r];
 }
 
 // Physical rigid-body deal & gather timing: cards launch as real 3D bodies from the box mouth and are guided by forces in physics.ts.
