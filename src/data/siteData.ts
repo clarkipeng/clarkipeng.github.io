@@ -4,6 +4,7 @@ export const siteConfig = {
   website: 'https://clarkpeng.com',
   resumeUrl: '/files/ClarkPengResearchResume.pdf',
   avatarUrl: '/images/clark-peng-profile.jpg',
+  ogImageUrl: '/images/desk-og.jpg',
 };
 
 export const socialLinks = [
