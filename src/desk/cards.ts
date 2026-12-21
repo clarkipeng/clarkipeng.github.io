@@ -351,7 +351,7 @@ function cancelInteractions() {
     if (s.hoverOn) setHover(s, false);
     if (s.flipActive) { s.flipActive = false; s.flip = s.face = s.flipTo; s.rot = s.rotTo ?? s.rot; }
     setMotion(s, REST);
-    Object.assign(s, { over: false, snap: 0, hoverAnchor: null, welcome: false, near: false });
+    Object.assign(s, { over: false, snap: 0, pulling: false, pullU: 0, hoverAnchor: null, welcome: false, near: false });
     s.el.classList.remove('turning');
     if (s.backEl) s.el.classList.toggle('flipped', !!s.flipTo);
   }
@@ -499,11 +499,11 @@ addEventListener('pointerdown', (e) => {
     const deck = !cancelled && desk.dealing && desk.pageDeck(active.region), over = !cancelled && active.over;
     for (const o of sources) if (o.more) o.welcome = o.near = false;
     if (active.pulling) {
-      const uOut = active.pullU ?? 0;
+      const uOut = active.pullU ?? 0, pd = desk.dealing ? desk.pageDeck(active.region) : null;
       active.pulling = false; active.over = false; setMotion(active, REST);
-      if (deck && !cancelled) {
-        if (uOut < 0.45) desk.putBack(active, deck);
-        else desk.releasePull(active, deck);
+      if (pd) {
+        if (cancelled || uOut < 0.45) desk.putBack(active, pd);
+        else desk.releasePull(active, pd);
         syncCursor(up && pick3D(up.clientX, up.clientY));
         next();
         return true;

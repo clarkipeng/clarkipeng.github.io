@@ -16,7 +16,7 @@ export type V3 = number[]; // [x, y, z]
 export interface Rect { x: number; y: number; w: number; h: number }
 // A card's size and what it shows, for one width (cardBox, fitCard; design px).
 export interface CardBox { w: number; h: number; media: Rect | null; lines?: string[]; sub?: string; titled?: boolean; baseline?: number }
-export interface OutFlight { out: true; in?: undefined; at: number; x: number; y: number; r: number; deck: Card; ur: number; rank?: number; x0?: number; y0?: number; z0?: number; r0?: number; slotIdx?: number; launched?: boolean }
+export interface OutFlight { out: true; in?: undefined; at: number; dur?: number; x: number; y: number; r: number; deck: Card; ur: number; rank?: number; x0?: number; y0?: number; z0?: number; r0?: number; slotIdx?: number; launched?: boolean }
 export interface InFlight { in: true; out?: undefined; deck: Card; at: number; dur: number; open: boolean; say: string; x0?: number; y0?: number; z0?: number; r0?: number; phi0?: number; poised?: boolean; guide?: { at: number; duration: number; pos: Float64Array; q: Float64Array }; slotIdx: number; launched?: boolean; inside?: boolean }
 type Flight = OutFlight | InFlight;
 // A tween of one value (the card box's tuck).
@@ -258,7 +258,6 @@ function layout() {
     }
     desk.placeDecks();
     for (const s of sources) if (!s.slot && s.kind !== 'deck' && desk.dealing) { const d = desk.pageDeck(s.region)!; Object.assign(s, { x: d.x, y: d.y, rot: d.rot }); } // a card without a slot waits on its deck
-    for (const r of [0, 1]) desk.pileUp(r); // each deck holds its page's cards that are not on the desk
   } else {
     for (const s of sources) {
       if (s.more) s.pile = [];
@@ -329,6 +328,7 @@ function layout() {
         if (!s.deck) [s.x, s.y] = s.landing;
       }
     }
+    for (const r of [0, 1]) desk.pileUp(r); // each deck holds its page's cards that are not on the desk
   }
   // Without the deal (no WebGPU, reduced motion) a card that would wait on its deck lies in the best free spot instead,
   // found once everything else (cards, name, tagline, links, corner) is in its final place on this layout.

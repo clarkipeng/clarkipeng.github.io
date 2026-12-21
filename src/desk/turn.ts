@@ -109,9 +109,11 @@ function startTurn(to: number, mode: string) {
   if (dTo) { desk.resetBox(dTo); dTo.gone = true; }
   Object.assign(turn, { on: true, mode, from, to, t: 0, dur: T.turnS, d0: door.d, d: door.d, start: door.d, target: door.d, a: door.a, d1: farD(door.a), committed: false, arrived: false, vd: 0 });
   show(to);
+  linksEl.style.translate = '';
   const r = linksEl.getBoundingClientRect();
   turn.links = { left: r.left + (to ? desk.view.w : 0), top: r.top, width: r.width, height: r.height };
   Object.assign(door, { amt: 0, d: 0, a: Math.PI / 4 });
+  clipLinks();
   if (mode !== 'drag') commitTurn();
 }
 function stepTurn(dt: number) {
@@ -215,28 +217,30 @@ function clipLinks() {
     // Read the same material stations and camera as vsPage, including the off-axis page corners.
     // The links stay on the flat part. Only a lifted strip actually over the nav can cover them.
     const { U, G_AT, view } = desk, o = G_AT.sheet, c = -U[o], s = -U[o + 1], W = view.w, H = view.h;
-    const [ex, ey] = desk.eyeOf();
-    let flat = 0, prev: Poly = [];
-    for (let i = 0; i < NS_PAGE; i++) {
-      const j = o + 8 + i * 4, x = U[j], z = U[j + 1], m = U[j + 2];
-      const lifted = z > 0.15 || Math.abs(x - m) > 0.6;
-      if (!lifted && !prev.length) continue;
-      const edge = (v: number) => {
-        const [px, py] = project(ex, ey, W - c * x + s * v, H - s * x - c * v, z);
-        return [px - L, py - Tp];
-      };
-      const lo = edge(Math.max((m * c - W) / s, -m * s / c));
-      const hi = edge(Math.min(m * c / s, (H - m * s) / c));
-      if (prev.length) {
-        const strip = [prev[0], prev[1], hi, lo];
-        if (!strip.every(p => p[0] < 0) && !strip.every(p => p[0] > w) &&
-            !strip.every(p => p[1] < 0) && !strip.every(p => p[1] > h)) holes.push(hull(strip));
+    if (c > 1e-4 && s > 1e-4) {
+      const [ex, ey] = desk.eyeOf();
+      let flat = 0, prev: Poly = [];
+      for (let i = 0; i < NS_PAGE; i++) {
+        const j = o + 8 + i * 4, x = U[j], z = U[j + 1], m = U[j + 2], th = U[j + 3];
+        const lifted = out ? (z > 2.5 || Math.abs(x - m) > 1.2 || Math.abs(th) > 0.08) : (z > 0.15 || Math.abs(x - m) > 0.6);
+        if (!lifted && !prev.length) continue;
+        const edge = (v: number) => {
+          const [px, py] = project(ex, ey, W - c * x + s * v, H - s * x - c * v, z);
+          return [px - L, py - Tp];
+        };
+        const lo = edge(Math.max((m * c - W) / s, -m * s / c));
+        const hi = edge(Math.min(m * c / s, (H - m * s) / c));
+        if (prev.length) {
+          const strip = [prev[0], prev[1], hi, lo];
+          if (!strip.every(p => p[0] < 0) && !strip.every(p => p[0] > w) &&
+              !strip.every(p => p[1] < 0) && !strip.every(p => p[1] > h)) holes.push(hull(strip));
+        }
+        flat = m;
+        if (!lifted) break;
+        prev = [lo, hi];
       }
-      flat = m;
-      if (!lifted) break;
-      prev = [lo, hi];
+      shown = clipPoly(rect, ([u, v]) => (out ? 1 : -1) * (c * (W - L - u) + s * (H - Tp - v) - flat));
     }
-    shown = clipPoly(rect, ([u, v]) => (out ? 1 : -1) * (c * (W - L - u) + s * (H - Tp - v) - flat));
   }
   let vis = shown.length > 2 ? [shown] : [];
   for (const hole of holes) {

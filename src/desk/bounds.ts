@@ -17,13 +17,14 @@ export const reach = (r: Obb, n: number[]) => r.hw * Math.abs(dot2(r.u, n)) + r.
 // For a hand-placed card, the closest clear position is either its original slot or
 // flush with one or two obstacle edges. Only do this search when laying out a page.
 export function fitSlot(s: Card, boxes: Edges[], fold: number): [number, number] {
-  const { w, h, k } = currentDesk().view, x0 = s.region * w, pad = 12 * k;
-  const r = obb(s);
+  const desk = currentDesk(), { w, h, k } = desk.view, x0 = s.region * w, pad = 12 * k;
+  const [hx, hy, hr] = s.slot ? (s.landing ? [s.x, s.y, s.home] : desk.homeOf(s)) : [s.x, s.y, s.rot];
+  const r = obb(s, hx, hy, hr);
   r.hh += fold / 2;
   const dx = r.v[0] * fold / 2, dy = r.v[1] * fold / 2;
   const ex = reach(r, [1, 0]), ey = reach(r, [0, 1]);
-  const x = clamp(s.x - dx, x0 + ex + pad, x0 + w - ex - pad);
-  const y = clamp(s.y - dy, ey + pad, h - ey - pad);
+  const x = clamp(hx - dx, x0 + ex + pad, x0 + w - ex - pad);
+  const y = clamp(hy - dy, ey + pad, h - ey - pad);
   let bx = x, by = y, overlap = Infinity, distance = Infinity;
   const xs = [x, ...boxes.flatMap(b => [b.l - ex, b.r + ex])];
   const ys = [y, ...boxes.flatMap(b => [b.t - ey, b.b + ey])];

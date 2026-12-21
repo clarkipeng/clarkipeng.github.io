@@ -272,30 +272,34 @@ function stepForces(h: number) {
       b.grab = null; b.held = false; b.noCardPair = true; world.wake(b);
       const d = s.fly.deck, da = (d.rot * Math.PI) / 180, dc = Math.cos(da), ds = Math.sin(da);
       if (s.fly.out) {
-        const dur = Math.max(DRAW.dur, 0.1), u = clamp((flights.t - s.fly.at) / dur), uE = 0.28;
-        b.noPair = u < 0.88;
         const idx = s.fly.slotIdx ?? 0, { W: bW, D: bD } = boxDims(d), pw = Math.min(s.w, s.h);
         const z0 = s.fly.z0 ?? pileZ3(d, idx), zE = clamp((18 + idx * 3) * k, z0 + 2 * k, bD - 8 * k);
         const bx = d.body ? d.body.x[0] : d.x, by = d.body ? d.body.x[1] : (d.spotY ?? d.y);
         const x0 = s.fly.x0 ?? s.x, y0 = s.fly.y0 ?? s.y, r0 = s.fly.r0 ?? d.rot;
         const lx0 = dc * (x0 - bx) + ds * (y0 - by), ly0 = -ds * (x0 - bx) + dc * (y0 - by);
         const lxE = -bW * 0.5 - pw * 0.5 - 8 * k, dSlide = Math.min(-8 * k, lxE - lx0);
-        const xE = bx + dc * lxE, yE = by + ds * lxE, rStage = uE / (1 - uE);
+        const xE = bx + dc * lxE, yE = by + ds * lxE;
+        const t1 = clamp((-dSlide) / (2000 * Math.max(k, 0.5)), 0.04, 0.14);
+        const dur = Math.max(s.fly.dur ?? DRAW.dur, t1 + 0.16), t2 = dur - t1;
+        const elapsed = clamp(flights.t - s.fly.at, 0, dur);
+        b.noPair = elapsed < dur * 0.88;
         const fwd = -((s.fly.x - xE) * dc + (s.fly.y - yE) * ds);
-        const m2 = clamp(Math.max(0, fwd) * 1.15 + 36 * k, 36 * k, (-dSlide * 1.5) / rStage);
-        if (u <= uE) {
-          const v = u / uE, t1 = uE * dur, w1 = v * v * (3 - 2 * v), dw1 = (6 * v * (1 - v)) / t1;
-          const lx = hermite(lx0, lxE, 0, -m2 * rStage, v), vLx = dHermite(lx0, lxE, 0, -m2 * rStage, v) / t1;
+        const v1 = (-dSlide * 1.15) / t1;
+        const m2 = clamp(v1 * t2, 24 * k, Math.max(28 * k, 2.35 * Math.max(0, fwd)));
+        const m1 = -clamp(m2 * (t1 / t2), -dSlide * 0.75, -dSlide * 1.35);
+        if (elapsed <= t1) {
+          const v = elapsed / t1, w1 = v * v * (3 - 2 * v), dw1 = (6 * v * (1 - v)) / t1;
+          const lx = hermite(lx0, lxE, 0, m1, v), vLx = dHermite(lx0, lxE, 0, m1, v) / t1;
           const ly = lerp(ly0, 0, w1), vLy = -ly0 * dw1;
           const tx = bx + dc * lx - ds * ly, ty = by + ds * lx + dc * ly;
           const vxT = dc * vLx - ds * vLy, vyT = ds * vLx + dc * vLy;
           drivePose(b, world.g, h, tx, ty, lerp(z0, zE, w1), (r0 * Math.PI) / 180, 0, 0, 0, 920, 61, 920, 61, 920, 61, (zE - z0) * dw1, vxT, vyT);
         } else {
-          const v = (u - uE) / (1 - uE), t2 = (1 - uE) * dur, w2 = v * v * (3 - 2 * v), dw2 = (6 * v * (1 - v)) / t2;
+          const v = (elapsed - t1) / t2, w2 = v * v * (3 - 2 * v), dw2 = (6 * v * (1 - v)) / t2;
           const m0x = -dc * m2, m0y = -ds * m2;
           const tx = hermite(xE, s.fly.x, m0x, 0, v), ty = hermite(yE, s.fly.y, m0y, 0, v);
           const vxT = dHermite(xE, s.fly.x, m0x, 0, v) / t2, vyT = dHermite(yE, s.fly.y, m0y, 0, v) / t2;
-          const bell = 16 * v * v * (1 - v) * (1 - v), dbell = (32 * v * (1 - v) * (1 - 2 * v)) / t2, arcH = (26 + Math.min(s.fly.rank ?? 0, 6) * 9) * k;
+          const bell = 16 * v * v * (1 - v) * (1 - v), dbell = (32 * v * (1 - v) * (1 - 2 * v)) / t2, arcH = (22 + Math.min(s.fly.rank ?? 0, 6) * 4) * k;
           const tz = lerp(zE, zBase, w2) + arcH * bell, vzT = (zBase - zE) * dw2 + arcH * dbell;
           const dr = ((s.fly.r - r0 + 540) % 360) - 180;
           const yaw = ((r0 + dr * smooth(clamp(v / 0.88))) * Math.PI) / 180;
@@ -680,11 +684,17 @@ function launchFlightBody(s: Card, slotIdx = 0, pileCount = 1) {
       s.fly.x0 ??= s.x; s.fly.y0 ??= s.y; s.fly.r0 ??= s.rot;
       if (s.fly.in) { s.fly.z0 = D / 2 + s.lift * T.lift; s.fly.phi0 = s.fly.open ? Math.PI : 0; }
     }
-    if (s.fly.in) {
-      const d = s.fly.deck, { W: bW, D: bD } = boxDims(d), pw = Math.min(s.w, s.h);
-      const bx = d.body ? d.body.x[0] : d.x, by = d.body ? d.body.x[1] : (d.spotY ?? d.y);
-      const da = (d.rot * Math.PI) / 180, dc = Math.cos(da), ds = Math.sin(da);
-      const lx0 = dc * ((s.fly.x0 ?? s.x) - bx) + ds * ((s.fly.y0 ?? s.y) - by);
+    const d = s.fly.deck, { W: bW, D: bD } = boxDims(d), pw = Math.min(s.w, s.h);
+    const bx = d.body ? d.body.x[0] : d.x, by = d.body ? d.body.x[1] : (d.spotY ?? d.y);
+    const da = (d.rot * Math.PI) / 180, dc = Math.cos(da), ds = Math.sin(da);
+    const lx0 = dc * ((s.fly.x0 ?? s.x) - bx) + ds * ((s.fly.y0 ?? s.y) - by);
+    if (s.fly.out) {
+      const lxE = -bW * 0.5 - pw * 0.5 - 8 * k, dSlide = Math.min(-8 * k, lxE - lx0);
+      const xE = bx + dc * lxE, yE = by + ds * lxE;
+      const sk = Math.max(k, 0.5), t1 = clamp((-dSlide) / (2000 * sk), 0.04, 0.14);
+      const t2 = clamp(0.20 + Math.hypot(s.fly.x - xE, s.fly.y - yE) / (2100 * sk), 0.24, 0.54);
+      s.fly.dur ??= t1 + t2;
+    } else {
       const ly0 = -ds * ((s.fly.x0 ?? s.x) - bx) + dc * ((s.fly.y0 ?? s.y) - by);
       const [, , pr] = pilePose(d, slotIdx, s), dr = Math.abs((((pr - (s.fly.r0 ?? s.rot)) + 540) % 360) - 180);
       s.fly.poised = (d.lidT || 0) < 0.2 && lx0 <= -bW * 0.5 - pw * 0.4 && Math.abs(ly0) <= 14 * k && (s.fly.z0 ?? 0) <= bD - 4 * k && dr < 10 && Math.abs(s.fly.phi0 ?? 0) < 0.25;
@@ -872,7 +882,7 @@ function stepThrows(dt: number) {
       if (s.el.classList.contains('flipped') !== nowFlipped) { s.el.classList.toggle('flipped', nowFlipped); placeDom(s); }
       s.el.classList.toggle('turning', !!s.flipActive);
     }
-    if (s.rel < 0 && !s.deck && (!s.fly || (s.fly.out && s.fly.launched && (b.touch || (flights.t - s.fly.at > 0.82 * DRAW.dur && b.x[2] < zBase + 6 * k))))) s.rel = 0;
+    if (s.rel < 0 && !s.deck && (!s.fly || (s.fly.out && s.fly.launched && (b.touch || (flights.t - s.fly.at > 0.82 * (s.fly.dur ?? DRAW.dur) && b.x[2] < zBase + 6 * k))))) s.rel = 0;
     if (needDom) placeDom(s);
   }
 }
@@ -929,7 +939,7 @@ function stepBox(d: Card, dt: number) {
   if (Math.abs(nextPeek - (d.peekT || 0)) > 1e-3) { d.peekT = nextPeek; d.dirty = true; desk.redraw = true; }
   let busy = false, drag = false;
   for (const s of sources) {
-    if (s.fly?.deck === d && (s.fly.in || flights.t < s.fly.at + 0.7 * DRAW.dur)) busy = true;
+    if (s.fly?.deck === d && (s.fly.in || flights.t < s.fly.at + 0.7 * (s.fly.dur ?? DRAW.dur))) busy = true;
     if (s.motion.k === 'drag' && s.region === d.region) drag = true;
   }
   if (busy || d.near || d.welcome || d.gatherAsk || d.drawAsk || d.focused || d.hover) d.outFor = LID_WAIT; else d.outFor -= dt;

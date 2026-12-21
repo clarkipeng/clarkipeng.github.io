@@ -16,7 +16,7 @@ function homeOf(s: Card): [number, number, number] {
 }
 
 // Physical rigid-body deal & gather timing: cards launch as real 3D bodies from the box mouth and are guided by forces in physics.ts.
-const DRAW = { dur: 0.76, fan: 0.22 };
+const DRAW = { dur: 0.68, fan: 0.22 };
 const upright = (s: Card) => (s.w >= s.h ? 90 : 0);
 const GATHER = { dur: 0.36, stagger: 0.05 };
 const INTRO_DELAY = 0.15 + MOTION.settle;
@@ -135,7 +135,7 @@ function stepFlights(dt: number) {
           desk.launchFlightBody(s, idx, nBefore);
         }
         busy = true;
-      } else if (flights.t < k.at + DRAW.dur) {
+      } else if (flights.t < k.at + (k.dur ?? DRAW.dur)) {
         busy = true;
       } else {
         unstow(s); setMotion(s, { k: 'fall' });
@@ -242,7 +242,7 @@ function releasePull(s: Card, deck: Card) {
   s.pulling = false;
   stow(s); s.face = 0;
   s.fly = { out: true, at: now(), x, y, r, deck, ur: upright(s), launched: true, x0, y0, z0, r0 };
-  if (!b) desk.launchFlightBody(s, 0, 1);
+  desk.launchFlightBody(s, 0, 1);
   flights.on = true;
   stepFlights(0);
 }
