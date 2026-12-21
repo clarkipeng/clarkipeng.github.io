@@ -3,7 +3,7 @@ import type { Card } from './layout.ts';
 // What a card on the desk is doing, as one tagged record: a card can't be dragged and falling at once, and leaving a
 // state drops what it held (a nudge's target, a drag's pointer). A nudge ends by the clock, not a timer, so nothing
 // outlives it.
-export type DragTarget = { cx: number; cy: number; lx: number; ly: number; yaw: number; vx: number; vy: number };
+export type DragTarget = { cx: number; cy: number; lx: number; ly: number; ox?: number; oy?: number; yaw: number; vx: number; vy: number };
 export type Motion =
   | { k: 'rest' }
   | { k: 'fall' } // let go: settling until its body sleeps
@@ -32,6 +32,6 @@ export function stow(s: Card) {
 
 // Back on the desk: a flight landed, the box tipped it out, or its page sent it home.
 export function unstow(s: Card) {
-  Object.assign(s, { fly: null, deck: null, face: 0, flip: 0, flipTo: 0, lift: 0 });
+  Object.assign(s, { fly: null, deck: null, face: 0, flip: 0, flipTo: 0, lift: 0, pulling: false, pullU: 0 });
   s.el.classList.remove('flying', 'flipped', 'turning');
 }

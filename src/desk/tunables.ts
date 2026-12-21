@@ -19,7 +19,7 @@ export const TOK = {
 // and out; physical motion (lift, tilt, squash) is springs. Exits run at `exit` times their entrance.
 export const MOTION = { quick: 0.15, respond: 0.3, settle: 0.55, travel: 1, exit: 0.7 };
 // Each page's folded corner, the way to the other page: its size, its label's size, and how far it lifts on hover (px).
-export const CORNER = { size: 70, label: 19, lift: 10 };
+export const CORNER = { size: 81, label: 22, lift: 13 };
 export const LAND = { decay: 0.955, release: 0.15 };
 // A flipped or dealt card lands at its home angle plus a gaussian spread of `jitter` deg (std dev), never past `max` deg.
 export const ANGLE = { jitter: 1.5, max: 5 };
@@ -55,7 +55,7 @@ export const GROUPS = {
     ['lift', 60, 0, 60, 1, 'Lift height'],
     ['flipS', 0.7, 0.15, 1.5, 0.05, 'Flip length'],
     ['drawStagger', 0.1, 0, 0.4, 0.01, 'Deal stagger'],
-    ['lidS', 0.25, 0.05, 1, 0.05, 'Box flap length'],
+    ['lidS', 0.32, 0.05, 1, 0.05, 'Box flap length'],
     ['boxNear', 60, 0, 240, 5, 'Box opens within'],
     ['fadeIn', 0.4, 0.05, 2, 0.05, 'Clip fade in'],
     ['fadeOut', 1, 0.1, 3, 0.05, 'Clip fade out'],
@@ -84,7 +84,7 @@ export const GROUPS = {
     ['diffuse', 0.79, 0, 1, 0.01, 'Trail blur'],
     ['relief', 0, 0, 16, 0.25, 'Trail relief'],
     ['respawn', 0.003, 0, 0.02, 0.0005, 'Respawn'],
-    ['hoverE', 0.04, 0, 0.2, 0.002, 'Hover stir'],
+    ['hoverE', 0.052, 0, 0.2, 0.002, 'Hover stir'],
     ['cursorE', 0.1, 0, 0.2, 0.002, 'Cursor stir'],
     ['edge', 0.55, 0, 2, 0.01, 'Card pull'],
     ['ridge', 7, 0, 40, 0.5, 'Pull distance'],
@@ -145,7 +145,7 @@ type Style = { bg: string; ink: string; opacity: number; gain: number; gamma: nu
   tint: number; hueMix: number } & Record<string, number | string>;
 export const STYLE_DEFAULTS: Record<string, Style> = {
   // main: Clark's K8 look (light olive veins, no project color until a card is opened)
-  main: { bg: 'f3f1ea', ink: 'a5a970', opacity: 1, gain: 0.76, gamma: 2.01, soft: 0, grain: 0.3, tint: 0, hueMix: 0.3 },
+  main: { bg: 'f3f1ea', ink: 'a5a970', opacity: 1, gain: 0.71, gamma: 2.01, soft: 0, grain: 0.2, tint: 0, hueMix: 0.3 },
   // research: the same K8 paper, with each paper always emitting a soft wash of its own ink
   research: { bg: 'f3f1ea', ink: 'a5a970', opacity: 1, gain: 0.69, gamma: 1.47, soft: 0.3, grain: 0.16, tint: 0.8, hueMix: 0.8 },
 };

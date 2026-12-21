@@ -161,14 +161,11 @@ export function createSheet({ state, rollR, sim: useSim = () => false, gravity =
               if (sFront >= 0) gap = Math.hypot(du, dz) - skin;
               else if (tOver <= 8 && sFront >= -reach - backCap) gap = sFront - skin;
             } else {
-              // Overhanging/inverted flap: points above the inverted flap (sBack > 2) only ever meet its upper back face (+Z),
-              // never falling through into downward ink-face penetration; points on or inside the pocket meet the ink face.
-              const sBack = -sFront;
-              if (sBack > 2) {
-                if (tOver <= 8 && sBack <= reach + 2) { gap = Math.hypot(du, dz); nu = -fnu; nz = -fnz; }
-              } else if (cz > 2 && tOver <= 8 && sFront >= -reach - backCap && sFront <= reach) {
-                gap = (sFront >= 0 ? Math.hypot(du, dz) : sFront) - skin;
-              } else if (ma <= m0 + 1e-3 && f === 0 && du >= -reach - 8 && Math.abs(dz) < 14) {
+              // The flap has two sides. Use the same skin on both and switch normals at the midplane.
+              if (cz > 2 && tOver <= 8 && Math.abs(sFront) <= reach + skin) {
+                gap = Math.hypot(du, dz) - skin;
+                if (sFront <= 0) { nu = -fnu; nz = -fnz; }
+              } else if (sFront >= 0 && ma <= m0 + 1e-3 && f === 0 && du >= -reach - 8 && Math.abs(dz) < 14) {
                 gap = du - skin; nu = 1; nz = 0;
               }
             }

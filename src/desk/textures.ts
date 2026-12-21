@@ -113,7 +113,7 @@ function drawCard(s0: Card, S0: number) {
   if (capped(s)) {
     s.lines!.forEach((l, i) => {
       const last = i === s.lines!.length - 1;
-      x.font = font(s.titled ? (last ? 400 : 600) : 500); x.fillStyle = s.titled ? (last ? TOK.muted : TOK.text) : TOK.body;
+      x.font = s.titled && !last ? font(600, (TOK.fs + 1) * desk.TS) : font(s.titled ? 450 : 500); x.fillStyle = s.titled ? (last ? TOK.muted : TOK.text) : TOK.body;
       x.textAlign = s.titled ? 'left' : 'center';
       x.fillText(l, s.titled ? s.media!.x : s.w / 2, s.baseline! + i * CAP_LH());
     });
@@ -279,7 +279,7 @@ function placeBackLinks(links: (Link & { path: string })[]) {
 }
 
 function paintPlainBack(s: Card, S: number) {
-  const cs = desk.view.cs || 1, region = s.region, portrait = s.w <= s.h, w = s.w, h = s.h;
+  const cs = desk.view.cs || 1, region = s.region, portrait = s.w < s.h, w = s.w, h = s.h;
   const c = new OffscreenCanvas(Math.ceil(w * S), Math.ceil(h * S)), x = c.getContext('2d')!;
   x.scale(S, S); x.fillStyle = STOCK(s.kind); x.fillRect(0, 0, w + 1, h + 1);
   if (hinged(s)) { x.translate(w, h); x.rotate(Math.PI); }
@@ -291,15 +291,19 @@ function paintPlainBack(s: Card, S: number) {
 
 async function buildAtlas(g: Gpu) {
   const maxDim = g.device.limits.maxTextureDimension2D;
-  let S = desk.shared!.dev;
+  // Draw small lettering at Retina density even on a 1x canvas. The scene and its
+  // simulation stay at their own resolutions. Keep the atlas within the device limits.
+  let S = 2;
   const packAt = (scale: number) => {
     const drawn: ReturnType<typeof drawCard>[] = [];
     for (const src of sources) drawn.push(drawCard(src, scale));
     const backs = sources.filter((src) => src.backEl || src.lid).map((src) => ({ src, ...(src.lid ? drawLidOutside(src, scale) : drawBack(src, scale)) }));
-    const plainFor = sources.filter(decked), plain = plainFor.map((s) => paintPlainBack(s, scale));
+    // The scrolling layout never deals cards. Keep every interactive back and omit the box-only prints.
+    const plainFor = desk.view.phone ? [] : sources.filter(decked);
+    const plain = plainFor.map((s) => paintPlainBack(s, scale));
     const lf = font(500, CORNER.label * desk.view.k * scale, 'Caveat'), mc = measure();
     mc.font = lf;
-    const lw = Math.ceil(Math.max(...NAMES.map((t) => mc.measureText(t).width)) + 6 * scale), lh = Math.ceil(24 * desk.view.k * scale);
+    const lw = Math.ceil(Math.max(...NAMES.map((t) => mc.measureText(t).width)) + 6 * scale), lh = Math.ceil((CORNER.label + 6) * desk.view.k * scale);
     const labels = NAMES.map((t) => {
       const c = new OffscreenCanvas(lw, lh), x = c.getContext('2d')!;
       Object.assign(x, { font: lf, fillStyle: '#000', textAlign: 'center', textBaseline: 'middle' });
@@ -308,13 +312,19 @@ async function buildAtlas(g: Gpu) {
     });
     const extra = [...plain, ...labels];
     const allCanvases = [...drawn, ...backs, ...extra.map((c) => ({ canvas: c }))];
+    // Shelf-pack tall cards together while preserving the draw and upload order.
+    const order = allCanvases.map((_, i) => i).sort((a, b) => allCanvases[b].canvas.height - allCanvases[a].canvas.height);
     const tryWidth = (wLim: number) => {
-      let x = 0, y = 0, rowH = 0;
-      const places = allCanvases.map(({ canvas: c }) => {
+      let x = 0, y = 0, rowH = 0, used = 0;
+      const places = new Array<{ x: number; y: number }>(allCanvases.length);
+      for (const i of order) {
+        const c = allCanvases[i].canvas;
         if (x + c.width > wLim) { x = 0; y += rowH + 2; rowH = 0; }
-        const p = { x, y }; x += c.width + 2; rowH = Math.max(rowH, c.height); return p;
-      });
-      return { AW: wLim, AH: Math.max(1, y + rowH), places };
+        places[i] = { x, y };
+        used = Math.max(used, x + c.width);
+        x += c.width + 2; rowH = Math.max(rowH, c.height);
+      }
+      return { AW: used, AH: Math.max(1, y + rowH), places };
     };
     let layout = tryWidth(Math.min(4096, maxDim));
     if (layout.AH > maxDim && maxDim > 4096) layout = tryWidth(Math.min(8192, maxDim));
@@ -322,21 +332,24 @@ async function buildAtlas(g: Gpu) {
     return { drawn, backs, plainFor, extra, lw, lh, ...layout };
   };
   let packed = packAt(S);
-  if (packed.AH > maxDim) {
-    S *= Math.sqrt(maxDim / (packed.AH * 1.05));
+  while (Math.max(packed.AW, packed.AH) > maxDim) {
+    S *= Math.min(maxDim / packed.AW, Math.sqrt(maxDim / (packed.AH * 1.05)));
     packed = packAt(S);
   }
   const { drawn, backs, plainFor, extra, lw, lh, AW, AH, places } = packed;
   desk.shared!.label = { hw: lw / 2 / S, hh: lh / 2 / S };
-  const atlas = g.device.createTexture({ size: [AW, Math.min(AH, maxDim)], format: 'rgba8unorm-srgb', usage: 0x04 | 0x02 | 0x10 });
+  const atlas = g.device.createTexture({ size: [AW, AH], format: 'rgba8unorm-srgb', usage: 0x04 | 0x02 | 0x10 });
   drawn.forEach(({ canvas: c, mediaPx }, i) => {
     const p = places[i], src = sources[i];
     g.device.queue.copyExternalImageToTexture({ source: c }, { texture: atlas, origin: p }, [c.width, c.height]);
     src.atlasAt = { x: p.x, y: p.y };
+    src.puv = undefined;
     if (src.more) src.raster = c;
     const t = src.kind === 'deck' ? BOX_T * (src.k || 1) : 0;
     const uw = src.w - t, uh = src.h - t;
     src.uv = [p.x / AW, p.y / AH, (p.x + uw * S) / AW, (p.y + uh * S) / AH];
+    // The clip must use the same pixel-rounded crop as the still, including at fractional scales.
+    if (mediaPx) src.mediaAspect = mediaPx.w / mediaPx.h;
     src.mediaUV = mediaPx ? [mediaPx.x / (src.w * S), mediaPx.y / (src.h * S), (mediaPx.x + mediaPx.w) / (src.w * S), (mediaPx.y + mediaPx.h) / (src.h * S)] : [0, 0, 0, 0];
   });
   backs.forEach(({ src, canvas: c, links, print, stampUV }, i) => {
@@ -357,7 +370,7 @@ async function buildAtlas(g: Gpu) {
   desk.shared!.labelUV = rest.slice(plainFor.length);
   desk.shared!.atlas = atlas;
   for (const src of sources) if (src.print && src.dev < 1) developStamp(src);
-  for (const src of sources) if (src.more) tallySetup(src);
+  for (const src of sources) if (src.more) tallySetup(src, S);
 }
 
 return { backLayout, design, BOX_NAMES, coverRect, buildAtlas, drawBack, drawCard, developStamp };

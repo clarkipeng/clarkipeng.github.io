@@ -4,7 +4,7 @@ import { NS } from './note.ts';
 import { NS_PAGE, MAX_BOXQ } from './uniforms.ts';
 import { NEAR } from './camera.ts';
 
-const COMMON = /* wgsl */ `
+export const COMMON = /* wgsl */ `
 struct Card {
   geo: vec4f, flat: vec4f, misc: vec4f, uv: vec4f, media: vec4f, bound: vec4f,
   buv: vec4f, off: vec4f, ink: vec4f, imp: vec4f, r0: vec4f, r1: vec4f, r2: vec4f, stamp: vec4f,
@@ -18,6 +18,7 @@ struct G {
   ord: array<vec4f, ${MAX / 4}>, vu: vec4f, cards: array<Card, ${MAX}>,
   ch: vec4f, chipf: array<vec4f, ${NCH * 2}>, sh: Sheet,
   boxq: array<BoxQuad, ${MAX_BOXQ}>, noteH: vec4f, noteP: array<vec4f, ${NS + 1}>, psty: array<vec4f, 6>,
+  eye: vec4f, right: vec4f, down: vec4f, forward: vec4f, sun: vec4f, lamp: vec4f, options: vec4f, aim: vec4f, weather: vec4f,
 };
 @group(0) @binding(0) var<uniform> g: G;
 
@@ -25,7 +26,23 @@ const DARK = vec3f(0.169, 0.169, 0.157);
 const LUMA = vec3f(0.2126, 0.7152, 0.0722);
 const LIGHT_DIR = vec3f(${LIGHT_DIR.map((x) => x.toFixed(4)).join(', ')});
 
+// 0 portfolio, 1 orbit, 2 sun, 3 point lamp. Both depth maps are parameterized
+// on the paper plane, so depth precision and texel density are uniform on the paper.
+override viewMode: u32 = 0u;
+fn lightClip(p: vec3f, lamp: bool) -> vec4f {
+  let source = select(g.sun, g.lamp, lamp);
+  let t = p.z / source.z;
+  let w = select(1.0, 1.0 - t, lamp);
+  let q = (p.xy - t * source.xy - vec2f(780.0, 450.0) * w) / vec2f(1520.0, -1160.0);
+  return vec4f(q, 0.85 * w - p.z / select(3400.0,1600.0,lamp), w);
+}
 fn project3(p: vec3f) -> vec4f {
+  if (viewMode >= 2u) { return lightClip(p, viewMode == 3u); }
+  if (viewMode == 1u) {
+    let v = p - g.eye.xyz;
+    let w = dot(v, g.forward.xyz);
+    return vec4f(g.eye.w * dot(v, g.right.xyz) / g.right.w, -g.eye.w * dot(v, g.down.xyz) + g.options.w * w, w - g.down.w, w);
+  }
   let eye = g.x.yz; let F = g.x.w; let w = max(F - p.z, ${NEAR}.0);
   let cx = ((p.x * F - eye.x * p.z) / max(g.st.z, 1.0)) * 2.0 - w;
   let cy = w - ((p.y * F - eye.y * p.z) / max(g.bg.w, 1.0)) * 2.0;
@@ -344,9 +361,13 @@ fn main(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_ind
       v += 0.035 * mot * cv.w * exp(-dot(dq, dq));
     }
   }
-  let q = (w - g.e.xy) / (42.0 * sw);
-  let cNoise = 0.65 + 0.55 * vnoise((w / sw) * 0.04 + vec2f(g.st.w * 0.2, 3.1));
-  let eOut = min(v + g.e.z * g.y.w * cNoise * exp(-dot(q, q)), 1.0);
+  let q = (w - g.e.xy) / (48.0 * sw);
+  let q2 = dot(q, q);
+  if (g.e.z > 0.0 && q2 < 12.0) {
+    let cNoise = 0.60 + 0.70 * vnoise((w / sw) * 0.04 + vec2f(g.st.w * 0.2, 3.1));
+    v += g.e.z * g.y.w * cNoise * exp(-q2);
+  }
+  let eOut = min(v, 1.0);
 
   // Co-located half-res nutrient field in etex.g: 4x less compute & fused with etex load in AGENT_WGSL (0 extra texture fetches!)
   var food = cSrc.g;
@@ -555,6 +576,14 @@ fn rollLight(dir: vec2f, th: f32, back: bool) -> f32 {
 @vertex fn vsPage(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> PVO {
   let W = g.st.z; let H = g.bg.w; let mode = ii & 15u;
   var qv = array<vec2f, 6>(vec2f(0.0, 0.0), vec2f(0.0, 1.0), vec2f(1.0, 0.0), vec2f(0.0, 1.0), vec2f(1.0, 1.0), vec2f(1.0, 0.0));
+  if (mode == 7u) {
+    let face = vi / 6u;
+    let q = qv[vi % 6u];
+    let edge = select(0.0, 1.0, (face & 1u) != 0u);
+    let p = vec2f(W,H) * select(vec2f(edge,q.x), vec2f(q.x,edge), face >= 2u);
+    let z = -9.0 * q.y;
+    return PVO(project3(vec3f(p,z)), p, z, f32(face), ii);
+  }
   if (mode == 0u) {
     let sz = min(vec2f(W, H), vec2f(240.0 * g.jq.y)); let p = vec2f(W, H) - sz + qv[vi % 6u] * sz;
     return PVO(project3(vec3f(p, -1.5)), p, -1.5, 0.0, ii);
@@ -589,6 +618,12 @@ fn rollLight(dir: vec2f, th: f32, back: bool) -> f32 {
   let vq = (v.pos.xy / g.pg.xy - 0.5) * vec2f(1.6, 1.2);
   let pgMax = vec2i(g.pg.xy) - 1;
   let ipScreen = clamp(vec2i(v.pos.xy), vec2i(0), pgMax);
+  if (mode == 7u) {
+    let side = select(-1.0,1.0,(u32(round(v.th)) & 1u) != 0u);
+    let n = select(vec3f(side,0,0),vec3f(0,side,0),v.th > 1.5);
+    let col = vec3f(0.69,0.62,0.52) * (0.95 + 0.05 * cos(v.z * 5.0));
+    return FOut(srgb4(col, packAlpha(MAT_PAPER, 0.025)), packMat(n,v.pos.xy));
+  }
   if (mode == 0u) {
     let otherId = 1u - pageId;
     let c0 = srgb4(bareCol(g.psty[otherId * 3u].rgb, g.psty[otherId * 3u + 2u].z, textureLoad(paper, ipScreen & vec2i(511), 0).rg, vq) * stacked(v.pos.xy, 1.0), packAlpha(MAT_PAPER, 0.025));
@@ -763,8 +798,21 @@ fn atlasUV(rect: vec4f, un: vec2f) -> vec2f {
   return clamp(mix(rect.xy, rect.zw, un), rect.xy + halfTex, rect.zw - halfTex);
 }
 fn sampleAtlas(rect: vec4f, un: vec2f, gx: vec2f, gy: vec2f) -> vec4f {
-  let sp = rect.zw - rect.xy;
-  return textureSampleGrad(atlas, samp, atlasUV(rect, un), gx * sp, gy * sp);
+  let span = (rect.zw - rect.xy) * vec2f(textureDimensions(atlas));
+  let tx = gx * span; let ty = gy * span;
+  let footprint = vec2f(dot(tx, tx), dot(ty, ty));
+  if (max(footprint.x, footprint.y) <= 1.0) {
+    return textureSampleLevel(atlas, samp, atlasUV(rect, un), 0.0);
+  }
+  // Integrate the projected pixel on a 2x2 grid. Bilinear sampling already covers
+  // one texel, so grow the footprint continuously from zero as the card recedes.
+  let radius = 0.25 * sqrt(max(vec2f(0.0), 1.0 - 1.0 / max(footprint, vec2f(1.0))));
+  let a = gx * radius.x + gy * radius.y;
+  let b = gx * radius.x - gy * radius.y;
+  return 0.25 * (textureSampleLevel(atlas, samp, atlasUV(rect, un - a), 0.0) +
+                 textureSampleLevel(atlas, samp, atlasUV(rect, un + a), 0.0) +
+                 textureSampleLevel(atlas, samp, atlasUV(rect, un - b), 0.0) +
+                 textureSampleLevel(atlas, samp, atlasUV(rect, un + b), 0.0));
 }
 fn sat3(c: vec3f) -> f32 { return max(max(c.r, c.g), c.b) - min(min(c.r, c.g), c.b); }
 fn stampInkOf(c: vec3f) -> f32 { return clamp((0.91 - dot(c, LUMA)) * 2.25 + max(sat3(c) - 0.07, 0.0) * 1.45, 0.0, 1.0); }
@@ -869,11 +917,11 @@ fn dropPhase(phase: u32, cov: f32) -> bool { return select(cov < 0.005 || cov >=
     return OVO(project3(vec3f(wp3.xy - LIGHT_DIR.xy * (0.32 * min(max(0.0, wp3.z), 160.0)), shZ)), lp, vec2f(hw, hh), vec2f(max(0.0, c.imp.x), c.imp.w), sl, vec4u(2u, 0u, cid, radTag));
   }
 
-  let faceId = vi / 6u; let eye = vec3f(g.x.yz, g.x.w);
+  let faceId = vi / 6u; let eye = select(vec3f(g.x.yz, g.x.w), g.eye.xyz, viewMode == 1u);
   if (faceId < 2u) {
     let top = faceId == 0u; let zOff = select(-hd, hd, top);
     let wn = cardDir(c, vec3f(0.0, 0.0, select(-1.0, 1.0, top)));
-    if (dot(wn, eye - cardWorld(c, vec3f(0.0, 0.0, zOff))) <= 0.0) { return empty; }
+    if (viewMode < 2u && dot(wn, eye - cardWorld(c, vec3f(0.0, 0.0, zOff))) <= 0.0) { return empty; }
     let qf = vec2f(select(-q.x, q.x, top), q.y);
     let lp = qf * (vec2f(hw, hh) + pad);
     let un = vec2f(select(-lp.x, lp.x, top) / (2.0 * hw) + 0.5, lp.y / (2.0 * hh) + 0.5);
@@ -886,9 +934,13 @@ fn dropPhase(phase: u32, cov: f32) -> bool { return select(cov < 0.005 || cov >=
   let span = max(1.0, select(hw, hh, onX) - rad * 0.82);
   let ext = select(hh, hw, onX);
   let wn = cardDir(c, nLoc);
-  if (dot(wn, eye - cardWorld(c, nLoc * ext)) <= 0.0) { return empty; }
+  if (viewMode < 2u && dot(wn, eye - cardWorld(c, nLoc * ext)) <= 0.0) { return empty; }
   let lPos = nLoc * ext + uLoc * (q.x * span) + vec3f(0.0, 0.0, q.y * hd);
   return OVO(project3(cardWorld(c, lPos)), vec2f(q.x * span, q.y * hd), vec2f(span, hd), q * 0.5 + 0.5, wn, vec4u(0u, 2u, cid, 0u));
+}
+
+@fragment fn fsCaster(v: OVO) {
+  if (v.info.y != 2u && boxSd(v.lp, v.half, f32(v.info.w) * 0.1) > 0.0) { discard; }
 }
 
 @fragment fn fsObj(v: OVO, @builtin(front_facing) front: bool) -> FOut {
@@ -904,7 +956,8 @@ fn dropPhase(phase: u32, cov: f32) -> bool { return select(cov < 0.005 || cov >=
   let sd = boxSd(sdLp, sdHalf, rad);
   let fw = max(fwidth(sd), 1.0 / max(dev, 1.0));
   let fwLp = max(vec2f(fwidth(v.lp.x), fwidth(v.lp.y)), vec2f(0.35));
-  let uGradX = dpdx(v.uv); let uGradY = dpdy(v.uv);
+  let uvSign = vec2f(1.0, select(1.0, -1.0, kind == 6u && !front));
+  let uGradX = dpdx(v.uv) * uvSign; let uGradY = dpdy(v.uv) * uvSign;
 
   if (phase == 2u) {
     if (kind == 6u) {
@@ -971,11 +1024,11 @@ fn dropPhase(phase: u32, cov: f32) -> bool { return select(cov < 0.005 || cov >=
     }
     let l = clamp(v.uv.x / 60.0, 0.0, 1.5); let ex = v.wn.z; let isBox = kind == 3u;
     let aniso = sqrt(clamp(max(fwLp.x, fwLp.y) / max(min(fwLp.x, fwLp.y), 0.2), 1.0, 6.0));
-    let bNear = (1.2 + 3.0 * l) * g.u.x * aniso; let bFar = (14.0 + 22.0 * l + ex) * g.u.x * aniso;
+    let bNear = (2.1 + 3.4 * l) * g.u.x * aniso; let bFar = (17.0 + 24.0 * l + ex) * g.u.x * aniso;
     let dNear = boxSd(v.lp - v.wn.xy * (0.8 + 2.0 * l), v.half, rad);
     let dFar = boxSd(v.lp - v.wn.xy * (5.0 + 16.0 * l + ex), v.half, rad);
     let near = (1.0 - smoothstep(-bNear, bNear, dNear)) * select(0.11, 0.20, isBox) * exp(-l * 1.4) * g.u.y;
-    let far = (1.0 - smoothstep(-bFar, bFar, dFar)) * (0.06 + 0.10 * min(l, 1.0) + select(0.0, 0.045, isBox)) * g.u.y;
+    let far = (1.0 - smoothstep(-bFar, bFar, dFar)) * (0.078 + 0.085 * min(l, 1.0) + select(0.0, 0.045, isBox)) * g.u.y;
     let sh = clamp((near + far) * (1.0 - v.uv.y), 0.0, 0.85);
     if (sh < 0.003) { discard; }
     // Linear-light shadow transmittance matching perceptual 1 - sh attenuation (zero pow(1/2.2) SFU)
@@ -1051,13 +1104,13 @@ fn dropPhase(phase: u32, cov: f32) -> bool { return select(cov < 0.005 || cov >=
     let mu = (un - c.media.xy) / max(c.media.zw - c.media.xy, vec2f(1e-5));
     if (all(mu >= vec2f(0.0)) && all(mu <= vec2f(1.0))) {
       let vuv = g.vu.xy + mu * g.vu.zw;
-      let o = 0.25 * g.vu.zw / max((c.media.zw - c.media.xy) * 2.0 * v.half * dev, vec2f(1.0));
+      let o = 0.25 * g.vu.zw / max(c.media.zw - c.media.xy, vec2f(1e-5));
       let mixB = clamp(g.v.z, 0.0, 1.0);
       let isContainV = c.bound.z > 0.5;
       let trcFix = g.u.w > 0.5;
       var linA = vec3f(0.0); var linB = vec3f(0.0);
       for (var i = 0; i < 4; i++) {
-        let t = vuv + o * vec2f(f32(i & 1) * 2.0 - 1.0, f32(i >> 1) * 2.0 - 1.0);
+        let t = vuv + o * (uGradX * (f32(i & 1) * 2.0 - 1.0) + uGradY * (f32(i >> 1) * 2.0 - 1.0));
         let inT = !isContainV || (all(t >= vec2f(0.0)) && all(t <= vec2f(1.0)));
         var lA = vec3f(1.0);
         if (inT) {
@@ -1141,8 +1194,8 @@ fn dropPhase(phase: u32, cov: f32) -> bool { return select(cov < 0.005 || cov >=
       slopeV -= fiberV * baseTooth * mix(0.93, 0.98, tonerSeal);
       let stillRelief = 1.0 - vidMix;
       if (figInk > 0.05 && stillRelief > 0.01) {
-        let cU = textureSampleLevel(atlas, samp, atlasUV(rectUV, un + vec2f(uStep, 0.0)), 0.0).rgb;
-        let cV = textureSampleLevel(atlas, samp, atlasUV(rectUV, un + vec2f(0.0, vStep)), 0.0).rgb;
+        let cU = sampleAtlas(rectUV, un + vec2f(uStep, 0.0), uGradX, uGradY).rgb;
+        let cV = sampleAtlas(rectUV, un + vec2f(0.0, vStep), uGradX, uGradY).rgb;
         let inkU = clamp((0.93 - dot(cU, LUMA)) * 2.2 + sat3(cU) * 1.85, 0.0, 1.0);
         let inkV = clamp((0.93 - dot(cV, LUMA)) * 2.2 + sat3(cV) * 1.85, 0.0, 1.0);
         // Subtle +14 um convex melted styrene-acrylate toner bead + microscopic fuser-roller polymer orange-peel
@@ -1193,8 +1246,8 @@ fn dropPhase(phase: u32, cov: f32) -> bool { return select(cov < 0.005 || cov >=
         let inEngrave = smoothstep(0.45, 1.4, -sdStamp);
         let stampInk = stampInkOf(cc) * inEngrave;
         if (inEngrave > 0.01) {
-          let inkU = stampInkOf(textureSampleLevel(atlas, samp, atlasUV(c.buv, un + vec2f(uStep, 0.0)), 0.0).rgb) * inEngrave;
-          let inkV = stampInkOf(textureSampleLevel(atlas, samp, atlasUV(c.buv, un + vec2f(0.0, vStep)), 0.0).rgb) * inEngrave;
+          let inkU = stampInkOf(sampleAtlas(c.buv, un + vec2f(uStep, 0.0), uGradX, uGradY).rgb) * inEngrave;
+          let inkV = stampInkOf(sampleAtlas(c.buv, un + vec2f(0.0, vStep), uGradX, uGradY).rgb) * inEngrave;
           // +28 um TALLEST raised linseed-oil intaglio ridges (seals over rag fibers, steep convex flanks + debossed valley AO)
           let inkSeal = smoothstep(0.10, 0.55, stampInk);
           stU += (clamp(stampInk - inkU, -0.50, 0.50) * 0.98 - fiberU * baseTooth * 0.86 * inkSeal) * grazingFade;
@@ -1239,8 +1292,8 @@ fn dropPhase(phase: u32, cov: f32) -> bool { return select(cov < 0.005 || cov >=
       isNote
     ) * innerMask;
     if (textInk > 0.02) {
-      let lumU = dot(textureSampleLevel(atlas, samp, atlasUV(rectUV, un + vec2f(uStep, 0.0)), 0.0).rgb, LUMA);
-      let lumV = dot(textureSampleLevel(atlas, samp, atlasUV(rectUV, un + vec2f(0.0, vStep)), 0.0).rgb, LUMA);
+      let lumU = dot(sampleAtlas(rectUV, un + vec2f(uStep, 0.0), uGradX, uGradY).rgb, LUMA);
+      let lumV = dot(sampleAtlas(rectUV, un + vec2f(0.0, vStep), uGradX, uGradY).rgb, LUMA);
       let inkU = select(clamp((0.855 - lumU) * 2.6, 0.0, 1.0), clamp((0.66 - lumU) * 2.5, 0.0, 1.0), isNote);
       let inkV = select(clamp((0.855 - lumV) * 2.6, 0.0, 1.0), clamp((0.66 - lumV) * 2.5, 0.0, 1.0), isNote);
       let inkW = smoothstep(0.05, 0.48, textInk);
@@ -1896,7 +1949,7 @@ fn evalWindowRefl(P: vec3f, R: vec3f, rough: f32, aspect: f32) -> vec3f {
 
   let nightPreserve = u.sunCol.w;
   if (nightPreserve > 0.02 && isMylar) {
-    let floorLight = vec3f(0.14 + 0.42 * clamp(lf.y * u.lampPos.w, 0.0, 1.0));
+    let floorLight = vec3f(0.25 + 0.36 * clamp(lf.y * u.lampPos.w, 0.0, 1.0));
     totalLight = mix(totalLight, max(totalLight, floorLight), 0.55 * nightPreserve);
   }
 
@@ -1906,8 +1959,9 @@ fn evalWindowRefl(P: vec3f, R: vec3f, rough: f32, aspect: f32) -> vec3f {
     surfLin = mix(vec3f(surfLum), surfLin, 1.0 + 0.085 * filmDepth) * mix(1.0, 0.93 + 0.07 * surfLum, filmDepth);
   }
 
-  let mylarKeep = select(0.0, 0.52, isMylar);
-  let specAntiBleach = 1.0 - 0.50 * smoothstep(0.66, 0.94, surfLum) * (1.0 - mylarKeep);
+  // Compress bright reflections over the photograph, retaining the moving glint on tilted film.
+  if (isMylar) { specSheen /= 1.0 + 24.0 * luma(specSheen); }
+  let specAntiBleach = 1.0 - 0.50 * smoothstep(0.66, 0.94, surfLum);
   let fMean = dot(F_coat, vec3f(0.3333));
   // Natural incandescent film shoulder: keeps matte white Bristol cardstock warm ivory (~0.95) so pure 1.0 highlights belong exclusively to specular glints!
   let diffuseShoulder = surfLin * totalLight * (1.0 - fMean * 0.72);

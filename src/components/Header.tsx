@@ -7,7 +7,7 @@ export const Header = () => {
 
   return (
     <header className="relative z-20 w-full text-white mix-blend-difference">
-      <div className="mx-auto flex min-h-14 w-full max-w-[980px] items-center justify-between gap-5 px-5 sm:px-8">
+      <div className="mx-auto flex min-h-14 w-full max-w-[980px] items-center justify-between gap-3 px-4 sm:px-8">
         <Link
           to="/"
           className="shrink-0 font-sans text-sm font-medium uppercase text-white no-underline hover:text-white/70"
@@ -21,7 +21,7 @@ export const Header = () => {
               key={item.href}
               to={item.href}
               className={({ isActive }) =>
-                `inline-flex border-b py-1 font-sans text-sm no-underline transition duration-200 ${
+                `inline-flex border-b py-3 font-sans text-sm no-underline transition duration-200 sm:py-1 ${
                   isActive
                     ? 'border-white text-white'
                     : 'border-transparent text-white/65 hover:border-white/25 hover:text-white'
@@ -38,7 +38,7 @@ export const Header = () => {
             aria-hidden={!isDark || !showSmoke}
             tabIndex={isDark && showSmoke ? undefined : -1}
             className={({ isActive }) =>
-              `hidden min-w-11 border-b py-1 text-center font-sans text-sm no-underline transition duration-200 sm:inline-flex ${
+              `inline-flex min-w-11 border-b py-3 text-center font-sans text-sm no-underline transition duration-200 sm:py-1 ${
                 !isDark
                   ? 'border-transparent text-white opacity-0 pointer-events-none'
                   : showSmoke

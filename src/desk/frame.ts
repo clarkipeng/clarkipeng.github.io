@@ -1,7 +1,7 @@
 import { mediaUrl } from 'virtual:desk-media';
 import { currentDesk } from './state.ts';
 import { STEP, PAGE_NAMES, smooth, clamp, lerp, dbg } from './tunables.ts';
-import { FORCE_BYTES, type Sim, type Gpu } from './gpu.ts';
+import { bindSim, FORCE_BYTES, type Sim, type Gpu } from './gpu.ts';
 import { rayPlane } from './camera.ts';
 import { createChips, NCH, FEED, CHIP } from './chips.ts';
 import { NS } from './note.ts';
@@ -27,7 +27,7 @@ const prevChipPos = new WeakMap<Sim, Map<number, [number, number]>>();
 function chipUniforms(s: Sim, stepping = false) {
   U.fill(0, CHIP_OFF, CHIP_OFF + CHIP_VEC4 * 4);
   const [eyeX, eyeY] = eyeOf();
-  if (s === desk.sim) {
+  if (s.page === desk.sim?.page) {
     desk.gpu!.chipR.prepare(chips, { phone: desk.view.phone, page: desk.page, turnFrom: turn.on ? turn.from : -1, cssW: desk.view.w, cssH: desk.shared!.cssH, eyeX, eyeY, T });
   }
   if (!chips.bodies.length) return;
@@ -90,6 +90,7 @@ function dropChip(x: number, y: number) {
   return b;
 }
 
+const chipPosition = new Float64Array(3), chipRotation = new Float64Array(9);
 function chipHit(clientX: number, clientY: number, minZ = -1) {
   if (!desk.gpu || turn.on) return null;
   if (!desk.view.phone) {
@@ -100,10 +101,11 @@ function chipHit(clientX: number, clientY: number, minZ = -1) {
   let best: { b: (typeof chips.bodies)[number]; lx: number; ly: number; wz: number } | null = null;
   for (const b of chips.bodies) {
     if (b.frozen || b.m <= 0) continue;
-    const R = b.R, hit = rayPlane(x0 + eyeX, eyeY, x0 + clientX, py, b.x[0], b.x[1], b.x[2], R[2], R[5], R[8]);
+    chips.pose(b, chipPosition, chipRotation);
+    const R = chipRotation, hit = rayPlane(x0 + eyeX, eyeY, x0 + clientX, py, chipPosition[0], chipPosition[1], chipPosition[2], R[2], R[5], R[8]);
     if (!hit || hit[2] < minZ) continue;
     const [wx, wy, wz] = hit;
-    const dx = wx - b.x[0], dy = wy - b.x[1], dz = wz - b.x[2];
+    const dx = wx - chipPosition[0], dy = wy - chipPosition[1], dz = wz - chipPosition[2];
     const lx = R[0] * dx + R[3] * dy + R[6] * dz + b.c[0], ly = R[1] * dx + R[4] * dy + R[7] * dz + b.c[1];
     if (b.hitLocal(lx, ly) && (!best || wz > best.wz)) best = { b, lx, ly, wz };
   }
@@ -364,7 +366,7 @@ const vidEntries: GPUBindGroupEntry[] = [
 ];
 
 function encodeRender(enc: GPUCommandEncoder, target: GPUTextureView, s: Sim = desk.sim!) {
-  const g = desk.gpu!, sh = desk.shared!, ph = dayPhase(), usePost = ph >= 0 && !desk.probing;
+  const g = desk.gpu!, sh = desk.shared!, ph = dayPhase(), usePost = !!g.studioRender || (ph >= 0 && !desk.probing);
   syncLinksTone(ph);
   if (!sh.objBG || sh.bgAtlas !== sh.atlas) {
     sh.objEntries = [
@@ -407,10 +409,11 @@ function encodeRender(enc: GPUCommandEncoder, target: GPUTextureView, s: Sim = d
     if (nCards > 0) pass.draw(cardVerts, nCards, 0, base);
     if (nBoxQuads > 0) pass.draw(6, nBoxQuads, 0, base + 128);
     if (hasNote) pass.draw(phase === 'shadow' ? 6 : noteVerts, 1, 0, base + 256);
-    g.chipR.draw(pass, phase);
+    if (!g.studioRender) g.chipR.draw(pass, phase);
   };
 
   // Phase 1: Opaque 3D Surfaces (desk sheet first avoids Apple TBDR punch-through visibility flush stall before card rounded corners).
+  g.studioRender?.drawRoom(pass);
   pass.setPipeline(g.pageOpaquePipe);
   if (turn.on && outPageBG) {
     pass.setBindGroup(0, curPageBG); pass.draw(6, 1, 0, (s.page << 4) | 6);
@@ -418,12 +421,13 @@ function encodeRender(enc: GPUCommandEncoder, target: GPUTextureView, s: Sim = d
   } else {
     pass.setBindGroup(0, curPageBG);
     if (!desk.view.phone && door.d > 0.5) pass.draw(6, 1, 0, (s.page << 4) | 0);
+    if (g.studioRender) pass.draw(24, 1, 0, 7);
     pass.draw(pageVerts, 1, 0, (s.page << 4) | 1);
   }
   drawObjs(objOp, objBG, 0, 36, 'opaque');
 
   // Phase 2: 3D Soft Cast Shadows (Early-Z tested so casters never shadow themselves or surfaces above them).
-  drawObjs(g.objShadowPipe, sh.objBG, 2048, 6, 'shadow');
+  if (!g.studioRender) drawObjs(g.objShadowPipe, sh.objBG, 2048, 6, 'shadow');
 
   // Phase 3: 1.5px Sub-Pixel SDF Anti-Aliased Fringes (Early-Z skips 99% of interior pixels automatically).
   if (turn.on && outPageBG) { pass.setPipeline(g.pageFringePipe); pass.setBindGroup(0, outPageBG); pass.draw(pageVerts, 1, 0, (turn.from << 4) | 4); }
@@ -432,7 +436,9 @@ function encodeRender(enc: GPUCommandEncoder, target: GPUTextureView, s: Sim = d
 
   pass.end();
 
-  if (usePost) {
+  if (g.studioRender) {
+    g.studioRender.finish(enc, target, sh, curPageBG, sh.objBG, pageVerts, nCards, nBoxQuads, hasNote ? noteVerts : 0);
+  } else if (usePost) {
     fillPostUniforms(sh, ph);
     g.device.queue.writeBuffer(g.postUniform, 0, postBuf);
     if (!sh.lightBG || !sh.postBG) {
@@ -528,6 +534,7 @@ function frame(now: number) {
   const real = last ? Math.min(0.05, (now - last) / 1000) : STEP, dt = time.paused ? (time.steps--, STEP) : real * time.rate;
   if (last) { stats.intervals.push(now - last); if (stats.intervals.length > 240) stats.intervals.shift(); }
   last = now;
+  desk.studio?.advance(dt);
   stepDecks(dt);
   stepFlights(dt);
   syncInert();
@@ -587,7 +594,6 @@ function frame(now: number) {
     }
   }
   if (acc >= STEP) acc = STEP * 0.95;
-  clipLinks();
   if (fusedStep) {
     const sm = desk.sim!, g = desk.gpu!, sh = desk.shared!;
     if (!sh.vidTrcCalibrated && desk.videoSrc && desk.videoMix > 0) {
@@ -610,31 +616,67 @@ function frame(now: number) {
       drawnU.set(U); desk.redraw = false;
     }
   }
+  clipLinks(); // consume this frame’s projected sheet stations
   for (const s of sources) if (s.motion.k === 'drag' || s.motion.k === 'nudge' || s.flipActive || s.hover > 0.001 || s.lift > 0.001 || s.squash || s.snap || s.flip % 1) placeDom(s);
   if (clock.t > 4) body.classList.add('settled');
 }
 
+// Replay every workload from the same live snapshot. Only the scratch simulation advances.
+let benchmarking = false;
 async function bench(n = 120) {
-  const target = desk.gpu!.device.createTexture({ size: [desk.shared!.CW, desk.shared!.CH], format: desk.gpu!.format, viewFormats: [desk.gpu!.srgbFmt], usage: 0x10 });
-  const targetView = target.createView({ format: desk.gpu!.srgbFmt });
-  const run = async (kind: string) => {
-    await desk.gpu!.device.queue.onSubmittedWorkDone();
-    const t0 = performance.now();
-    for (let i = 0; i < n; i++) {
-      writeUniforms(desk.gpu!);
-      const enc = desk.gpu!.device.createCommandEncoder();
-      if (kind !== 'render') encodeStep(enc, kind.length <= 4 && kind !== 'both' && kind !== 'step' ? kind : 'gead');
-      if (kind === 'render' || kind === 'both') encodeRender(enc, targetView);
-      desk.gpu!.device.queue.submit([enc.finish()]);
-    }
-    await desk.gpu!.device.queue.onSubmittedWorkDone();
-    return +((performance.now() - t0) / n).toFixed(2);
-  };
+  const g = desk.gpu, sh = desk.shared, live = desk.sim;
+  if (!g || !sh || !live || desk.dead || benchmarking || recovering || reseeding || turn.on) throw new Error('Desk is busy');
+  if (!Number.isSafeInteger(n) || n < 1) throw new RangeError('Expected a positive frame count');
+  const { device } = g, wasRunning = desk.running, gen = simGen;
+  const savedU = U.slice();
+  const owned: (GPUBuffer | GPUTexture)[] = [];
+  const own = <A extends GPUBuffer | GPUTexture>(x: A) => { owned.push(x); return x; };
+  const textures = (src: GPUTexture[]) => src.map(t => own(device.createTexture({
+    size: [t.width, t.height], format: t.format, usage: t.usage | GPUTextureUsage.COPY_DST,
+  })));
+  const buffer = (src: GPUBuffer) => own(device.createBuffer({ size: src.size, usage: src.usage | GPUBufferUsage.COPY_DST }));
+  const valid = () => !desk.dead && !reseeding && !recovering && gen === simGen && desk.sim === live && desk.gpu === g && !turn.on;
+  benchmarking = true;
   stopFrame();
-  const out = { page: PAGE_NAMES[desk.sim!.page], canvas: `${desk.shared!.CW}x${desk.shared!.CH}`, sim: `${desk.sim!.W}x${desk.sim!.H}`, agents: desk.sim!.n, gapMs: await run('g'), eMs: await run('e'), agentsMs: await run('a'), diffuseMs: await run('d'), stepMs: await run('step'), renderMs: await run('render'), frameMs: await run('both') };
-  target.destroy();
-  if (!desk.dead) { desk.running = true; last = 0; scheduleFrame(); }
-  return out;
+  try {
+    const target = own(device.createTexture({ size: [sh.CW, sh.CH], format: g.format, viewFormats: [g.srgbFmt], usage: GPUTextureUsage.RENDER_ATTACHMENT }));
+    const view = target.createView({ format: g.srgbFmt });
+    const sm: Sim = bindSim(g, sh, { ...live, trail: textures(live.trail), gap: textures(live.gap), etex: textures(live.etex),
+      agents: buffer(live.agents), dep: buffer(live.dep) });
+    sm.pageBG = undefined;
+    const run = async (kind: string) => {
+      const reset = device.createCommandEncoder();
+      for (const key of ['trail', 'gap', 'etex'] as const) live[key].forEach((t, i) => {
+        reset.copyTextureToTexture({ texture: t }, { texture: sm[key][i] }, [t.width, t.height]);
+      });
+      for (const key of ['agents', 'dep'] as const) reset.copyBufferToBuffer(live[key], 0, sm[key], 0, live[key].size);
+      sm.parity = live.parity; sm.t = live.t; sm.gapDirty = live.gapDirty;
+      device.queue.submit([reset.finish()]);
+      await device.queue.onSubmittedWorkDone();
+      if (!valid()) throw new Error('Desk changed during benchmark');
+      const t0 = performance.now();
+      for (let i = 0; i < n; i++) {
+        writeUniforms(g, sm);
+        const enc = device.createCommandEncoder();
+        if (kind !== 'render') encodeStep(enc, kind === 'both' || kind === 'step' ? 'gead' : kind, sm);
+        if (kind === 'render' || kind === 'both') encodeRender(enc, view, sm);
+        device.queue.submit([enc.finish()]);
+      }
+      await device.queue.onSubmittedWorkDone();
+      if (!valid()) throw new Error('Desk changed during benchmark');
+      return +((performance.now() - t0) / n).toFixed(2);
+    };
+    return { page: PAGE_NAMES[live.page], canvas: `${sh.CW}x${sh.CH}`, sim: `${live.W}x${live.H}`, agents: live.n,
+      gapMs: await run('g'), eMs: await run('e'), agentsMs: await run('a'), diffuseMs: await run('d'),
+      stepMs: await run('step'), renderMs: await run('render'), frameMs: await run('both') };
+  } finally {
+    for (const x of owned) x.destroy();
+    benchmarking = false;
+    if (valid()) { U.set(savedU); device.queue.writeBuffer(g.uniform, 0, U); }
+    if (wasRunning && !desk.dead && !reseeding && !recovering && gen === simGen) {
+      desk.redraw = true; desk.running = true; last = 0; scheduleFrame();
+    }
+  }
 }
 
 desk.shared = null; desk.sims = [];
@@ -768,6 +810,7 @@ async function main() {
     }, { once: true, signal: desk.signal });
   };
   const attachResize = () => {
+    if (desk.studio) return; // fixed page, viewport aspect is in the camera uniforms
     addEventListener('resize', () => {
       clearTimeout(timer);
       timer = window.setTimeout(async () => {
@@ -779,6 +822,8 @@ async function main() {
     if (!desk.dead && (document.documentElement.clientWidth !== desk.view.w || innerHeight !== desk.view.h || (devicePixelRatio || 1) !== lastRawDpr)) void reseed();
   };
   if (!desk.gpu) {
+    desk.studio?.dispose();
+    desk.studio = undefined;
     body.classList.remove('intro');
     body.classList.add('unsupported', 'ready');
     desk.dealing = false;
@@ -821,7 +866,7 @@ async function main() {
     return;
   }
   for (const s of sources) s.playlist = playlistFor(s);
-  setTimeout(() => { if (!desk.dead) idle(preloadClips); }, 300);
+  if (!desk.studio) setTimeout(() => { if (!desk.dead) idle(preloadClips); }, 300);
   addEventListener('scroll', () => { if (desk.view.phone) desk.redraw = true; }, { passive: true });
   scheduleFrame();
 }

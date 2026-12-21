@@ -1,6 +1,6 @@
 import { currentDesk } from './state.ts';
 import { REF_W, REF_H, MOTION, clamp, ANGLE } from './tunables.ts';
-import type { Card } from './layout.ts';
+import type { Card, InFlight } from './layout.ts';
 import { obb, reach, keepOut } from './bounds.ts';
 import { setMotion, stow, unstow } from './motion.ts';
 
@@ -16,8 +16,8 @@ function homeOf(s: Card): [number, number, number] {
 }
 
 // Physical rigid-body deal & gather timing: cards launch as real 3D bodies from the box mouth and are guided by forces in physics.ts.
-const DRAW = { dur: 0.72, fan: 0.22 };
-const upright = (s: Card) => (s.w > s.h ? 90 : 0);
+const DRAW = { dur: 0.68, fan: 0.22 };
+const upright = (s: Card) => (s.w >= s.h ? 90 : 0);
 const GATHER = { dur: 0.36, stagger: 0.05 };
 const INTRO_DELAY = 0.15 + MOTION.settle;
 const flights = { on: false, t: 0 };
@@ -48,7 +48,7 @@ function drawFrom(region: number, { delay = 0, hold = true }: { delay?: number; 
   if (!cards.length) { next(); return; }
   if (hold) holdPage(region);
   const t0 = now() + delay;
-  cards.forEach((s, k) => { deal(s, deck, t0 + DRAW.fan + k * T.drawStagger, homeOf(s)); });
+  cards.forEach((s, k) => { deal(s, deck, t0 + DRAW.fan + k * T.drawStagger, homeOf(s), k); });
   deck.z = ++desk.topZ;
   flights.on = true;
   stepFlights(0);
@@ -62,12 +62,12 @@ function atHome(region: number, fn: () => void) {
   cards.forEach((s, i) => Object.assign(s, was[i]));
 }
 
-function deal(s: Card, deck: Card, at: number, [x, y, r]: number[]) {
+function deal(s: Card, deck: Card, at: number, [x, y, r]: number[], rank = 0) {
   desk.setHover(s, false);
   const ur = upright(s);
   desk.releaseBody(s);
   stow(s); s.face = 0;
-  s.fly = { out: true, at, x, y, r, deck, ur };
+  s.fly = { out: true, at, x, y, r, deck, ur, rank };
 }
 
 function pileUp(region: number, own = false) {
@@ -88,6 +88,28 @@ function pileUp(region: number, own = false) {
   if (cards.length) { deck.z = ++desk.topZ; deck.dirty = true; if (!deck.tossed) desk.moveDeck(deck); }
 }
 
+// A simultaneous draw or pull removes a slot below every outstanding return.
+function takeFromPile(deck: Card, idx: number) {
+  const [card] = deck.pile.splice(idx, 1);
+  const slot = card.pileSlot ?? idx;
+  for (const o of deck.pile) if (o.pileSlot != null && o.pileSlot > slot) o.pileSlot--;
+  for (const o of sources) if (o.fly?.in && o.fly.deck === deck && o.fly.slotIdx > slot) o.fly.slotIdx--;
+  deck.dirty = true;
+  return card;
+}
+
+function seat(s: Card, f: InFlight) {
+  const { deck, slotIdx } = f;
+  const pile = deck.pile;
+  s.pileSlot = slotIdx;
+  let i = pile.length;
+  while (i && (pile[i - 1].pileSlot ?? i - 1) > slotIdx) i--;
+  pile.splice(i, 0, s);
+  [s.x, s.y, s.rot] = pilePose(deck, i, s);
+  Object.assign(s, { deck, face: 0, lift: 0, fly: null });
+  deck.dirty = true;
+}
+
 function stepFlights(dt: number) {
   if (!flights.on) return;
   flights.t += dt;
@@ -106,53 +128,33 @@ function stepFlights(dt: number) {
         if (flights.t >= k.at) {
           if ((k.deck.lidT || 0) > 0.01) { busy = true; continue; }
           const idx = Math.max(0, k.deck.pile.indexOf(s)), nBefore = Math.max(1, k.deck.pile.length);
-          if (s.deck === k.deck) { k.deck.pile.splice(idx, 1); k.deck.dirty = true; }
+          if (s.deck === k.deck) takeFromPile(k.deck, idx);
           [s.x, s.y, s.rot] = pilePose(k.deck, idx, s, k.ur);
           k.x0 = s.x; k.y0 = s.y; k.r0 = s.rot;
           s.deck = null; k.launched = true; s.z = ++desk.topZ;
           desk.launchFlightBody(s, idx, nBefore);
         }
         busy = true;
-      } else if (flights.t < k.at + DRAW.dur) {
+      } else if (flights.t < k.at + (k.dur ?? DRAW.dur)) {
         busy = true;
       } else {
         unstow(s); setMotion(s, { k: 'fall' });
       }
     } else {
-      const slotIdx = k.slotIdx ?? k.deck.pile.length;
+      const slotIdx = k.slotIdx;
       if (flights.t < k.at) { busy = true; continue; }
       if (!k.launched) {
         k.launched = true; s.z = ++desk.topZ;
         desk.launchFlightBody(s, slotIdx);
       }
-      const uRaw = (flights.t - k.at) / Math.max(k.dur, 0.1);
-      if (!k.poised && !k.aligned && uRaw >= 0.58) {
-        let notReady = (k.deck.lidT || 0) > 0.25;
-        if (!notReady && s.body && k.deck.body) {
-          const bd = desk.boxDims(k.deck), da = (k.deck.rot * Math.PI) / 180, dc = Math.cos(da), ds = Math.sin(da);
-          const dx = s.body.x[0] - k.deck.body.x[0], dy = s.body.x[1] - k.deck.body.x[1];
-          const lx = dc * dx + ds * dy, ly = -ds * dx + dc * dy, pw = Math.min(s.w, s.h), kv = desk.view.k;
-          notReady = s.body.x[2] > bd.D - 2 * kv || lx > -bd.W * 0.5 - pw * 0.25 || Math.abs(ly) > 12 * kv;
-        }
-        if (!notReady) k.aligned = true;
-        else if ((k.waitT = (k.waitT || 0) + dt) < 0.45) k.at += dt;
-        else k.aligned = true;
-      }
-      const u = clamp((flights.t - k.at) / Math.max(k.dur, 0.1));
-      if (u >= 0.72 && !k.inside) { k.inside = true; s.z = pileZ(k.deck, slotIdx); }
-      if (u < 1) {
+      const seated = desk.guideReturn(s, k);
+      if (k.inside) s.z = pileZ(k.deck, slotIdx);
+      if (!seated || sources.some(o => o.fly?.in && o.fly.deck === k.deck && o.fly.slotIdx < slotIdx)) {
         busy = true;
       } else {
         desk.releaseBody(s);
-        if (!k.deck.pile.includes(s)) {
-          s.pileSlot = slotIdx;
-          let ins = k.deck.pile.length;
-          while (ins > 0 && (k.deck.pile[ins - 1].pileSlot ?? (ins - 1)) > slotIdx) ins--;
-          k.deck.pile.splice(ins, 0, s);
-        }
-        [s.x, s.y, s.rot] = pilePose(k.deck, k.deck.pile.indexOf(s), s);
-        Object.assign(s, { deck: k.deck, face: 0, lift: 0, fly: null });
-        k.deck.dirty = true; k.deck.squashV = (k.deck.squashV || 0) + 8;
+        seat(s, k);
+        k.deck.squashV = (k.deck.squashV || 0) + 8;
         if (k.say) say(`${k.say} put back, ${k.deck.pile.length} card${k.deck.pile.length === 1 ? '' : 's'} in the box`);
       }
     }
@@ -165,7 +167,7 @@ function stepFlights(dt: number) {
 // Straight home onto the desk, out of its box's pile if it was in one.
 function sendHome(s: Card) {
   const d = s.deck;
-  if (d) { const i = d.pile.indexOf(s); if (i >= 0) d.pile.splice(i, 1); d.dirty = true; }
+  if (d) { const i = d.pile.indexOf(s); if (i >= 0) takeFromPile(d, i); }
   [s.x, s.y, s.rot] = homeOf(s);
   unstow(s);
 }
@@ -176,17 +178,12 @@ function endFlights(region: number | null = null) {
     const k = s.fly;
     if (!k) continue;
     desk.releaseBody(s);
-    if (k.in) {
-      if (!k.deck.pile.includes(s)) {
-        const slotIdx = k.slotIdx ?? k.deck.pile.length;
-        s.pileSlot = slotIdx;
-        let ins = k.deck.pile.length;
-        while (ins > 0 && (k.deck.pile[ins - 1].pileSlot ?? (ins - 1)) > slotIdx) ins--;
-        k.deck.pile.splice(ins, 0, s);
-      }
-      s.deck = k.deck; s.fly = null; k.deck.dirty = true; continue;
+    if (k.in) { seat(s, k); continue; }
+    if (s.deck === k.deck) {
+      const idx = k.deck.pile.indexOf(s);
+      if (idx >= 0) takeFromPile(k.deck, idx);
+      s.deck = null;
     }
-    if (s.deck === k.deck) { const idx = k.deck.pile.indexOf(s); if (idx >= 0) k.deck.pile.splice(idx, 1); s.deck = null; k.deck.dirty = true; }
     unstow(s);
     Object.assign(s, { x: k.x, y: k.y, rot: k.r, rel: 1e3 });
     placeDom(s);
@@ -216,22 +213,38 @@ function pullFromBox(deck: Card) {
   let pickIdx = deck.pile.length - 1;
   while (pickIdx >= 0 && deck.pile[pickIdx].fly) pickIdx--;
   if (pickIdx < 0) return null;
-  const [s] = deck.pile.splice(pickIdx, 1), idx = pickIdx;
+  const s = takeFromPile(deck, pickIdx), idx = pickIdx;
   desk.setHover(s, false);
   deck.dirty = true; deck.lidT = 0; deck.outFor = 0.45; deck.drawAsk = null; deck.gatherAsk = false;
   desk.moveDeck(deck);
-  const [mx, my, mr] = mouthPose(deck, idx, s);
+  const [px, py, pr] = pilePose(deck, idx, s);
   if (!s.slot || s.overflow) {
     const [fx, fy, fr] = freeSlot(s);
-    s.slot = { x: ((fx - s.region * desk.view.w) / desk.view.w) * REF_W, y: (fy / desk.view.h) * REF_H, w: s.baseW, r: fr };
+    const { w, sx = 0, sy = 0, sw = w, sh = desk.view.h } = desk.view;
+    s.slot = { x: ((fx - s.region * w - sx) / sw) * REF_W, y: ((fy - sy) / sh) * REF_H, w: s.baseW, r: fr };
   }
   unstow(s);
-  Object.assign(s, { x: mx, y: my, rot: mr, flipActive: false, over: false, snap: 0, z: ++desk.topZ });
+  Object.assign(s, { x: px, y: py, rot: pr, pulling: true, pullU: 0, flipActive: false, over: false, snap: 0, z: ++desk.topZ });
   setMotion(s, { k: 'drag', target: null });
   s.hit.setAttribute('aria-expanded', 'false');
-  desk.spawnPulledBody(s, mx, my, mr, desk.boxDims(deck).D * 0.55);
+  desk.spawnPulledBody(s, px, py, pr, idx, deck.pile.length + 1);
   placeDom(s);
   return s;
+}
+function releasePull(s: Card, deck: Card) {
+  const [x, y, r] = !s.overflow && s.slot ? homeOf(s) : freeSlot(s);
+  if (!s.slot || s.overflow) {
+    const { w, sx = 0, sy = 0, sw = w, sh = desk.view.h } = desk.view;
+    s.slot = { x: ((x - s.region * w - sx) / sw) * REF_W, y: ((y - sy) / sh) * REF_H, w: s.baseW, r };
+  }
+  const b = s.body, x0 = b ? b.x[0] : s.x, y0 = b ? b.x[1] : s.y, z0 = b ? b.x[2] : 10 * desk.view.k;
+  const r0 = b ? (Math.atan2(-b.R[1], b.R[4]) * 180) / Math.PI : s.rot;
+  s.pulling = false;
+  stow(s); s.face = 0;
+  s.fly = { out: true, at: now(), x, y, r, deck, ur: upright(s), launched: true, x0, y0, z0, r0 };
+  desk.launchFlightBody(s, 0, 1);
+  flights.on = true;
+  stepFlights(0);
 }
 // Every draw is an ask that adds to the pending one, so clicks made while the lid opens all deal; serveDraw is the one
 // place an ask turns into flights, as soon as the lid is open enough to pass a card.
@@ -252,8 +265,11 @@ function serveDraw(deck: Card) {
   if (!take.length) return;
   take.forEach((s, i) => {
     const [x, y, r] = !s.overflow && s.slot ? homeOf(s) : freeSlot(s);
-    if (!s.slot || s.overflow) s.slot = { x: ((x - s.region * desk.view.w) / desk.view.w) * REF_W, y: (y / desk.view.h) * REF_H, w: s.baseW, r };
-    deal(s, deck, now() + i * T.drawStagger, [x, y, r]);
+    if (!s.slot || s.overflow) {
+      const { w, sx = 0, sy = 0, sw = w, sh = desk.view.h } = desk.view;
+      s.slot = { x: ((x - s.region * w - sx) / sw) * REF_W, y: ((y - sy) / sh) * REF_H, w: s.baseW, r };
+    }
+    deal(s, deck, now() + i * T.drawStagger, [x, y, r], i);
   });
   deck.z = ++desk.topZ;
   flights.on = true;
@@ -323,6 +339,6 @@ function freeSlot(s: Card) {
   return [best[1], best[2], r];
 }
 return { pageDeck, decked, endFlights, sendHome, homeOf, pileUp, freeSlot, mouthPose, flights, drawFrom, gather, atHome,
-  deckClick, pullFromBox, putBack, overDeck, easeOutQuart, pilePose, DRAW, boxGather, drawMore, serveDraw,
+  deckClick, pullFromBox, releasePull, putBack, overDeck, easeOutQuart, pilePose, DRAW, boxGather, drawMore, serveDraw,
   stepFlights, INTRO_DELAY };
 }

@@ -61,6 +61,9 @@ html:has(#desk.desk) body { height: 100%; overflow: hidden; }
 
 #desk .src.flying { pointer-events: none; }
 #desk .src:is(.turning, .flying) .hit:focus-visible { outline-color: transparent; }
+#desk .gesture-hint { position: fixed; z-index: 4; pointer-events: none; translate: -50% 0; padding: 6px 10px; border-radius: 4px;
+  color: var(--stock); background: #292923ed; font-size: 12px; white-space: nowrap; opacity: 0; transition: opacity var(--t-quick); }
+#desk.desk .gesture-hint.on { opacity: 1; }
 #desk .live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 #desk .back a { position: absolute; pointer-events: auto; color: transparent; text-decoration: none; border-radius: 5px; outline-offset: -1px; outline-color: var(--text-2); }
 /* Retrace the atlas's pen stroke on the same projected plane. The hit area never moves. */
@@ -83,4 +86,32 @@ html:has(#desk.desk) body { height: 100%; overflow: hidden; }
 /* Even a near-zero transition on inherited visibility can leave links hidden on the next Tab. */
 @media (prefers-reduced-motion: reduce) {
   #desk * { transition-property: none; }
+}
+
+/* The study uses an orbit camera. Keep the original hit regions out of this view. */
+#desk.studying:not(.unsupported) :is(#page, .door) { opacity: 0; pointer-events: none; }
+#desk.unsupported .studio { display: none; }
+#desk.studying #field { height: 100% !important; }
+#desk .studio { position: fixed; inset: 0; z-index: 10000; color: #fffdf8; font: 500 13px Inter, sans-serif; }
+#desk .orbit { position: absolute; inset: 0; cursor: grab; touch-action: none; }
+#desk .orbit:active { cursor: grabbing; }
+#desk .studio-head, #desk .rig > div { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+#desk .studio-head { position: absolute; inset: 20px 24px auto; text-shadow: 0 1px 6px #201606; }
+#desk .studio :is(button, a) { font: inherit; color: inherit; border: 0; padding: 8px 11px; background: transparent; border-radius: 20px; cursor: pointer; text-decoration: none; }
+#desk .rig, #desk .studio-head > a, #desk .views { background: #1b1916de; backdrop-filter: blur(18px); box-shadow: 0 4px 25px #24160730; }
+#desk .views { display: flex; border-radius: 22px; }
+#desk .rig { position: absolute; left: 50%; bottom: max(18px, env(safe-area-inset-bottom)); transform: translateX(-50%); padding: 7px; border: 1px solid #fff2; border-radius: 22px; width: max-content; max-width: 98%; }
+#desk .weather { padding-bottom: 4px; margin-bottom: 4px; border-bottom: 1px solid #fff2; }
+#desk .weather [data-sunset] { color: #ffb6b5; }
+#desk .rig input { min-width: 50px; flex: 1; cursor: pointer; accent-color: #f7d695; }
+#desk .rig output { font-variant-numeric: tabular-nums; padding: 0 10px; }
+#desk .rig button[aria-pressed="true"] { background: #fffdf824; }
+#desk .studio button:disabled { opacity: 0.48; cursor: default; background: transparent; }
+#desk .studio :is(button:enabled,a):hover { background: #645640; }
+#desk .studio :focus-visible { outline: 2px solid #f7d695; outline-offset: -2px; }
+@media(max-width: 800px) {
+  #desk .studio-head { inset: 12px 10px auto; }
+  #desk .studio-head span { display: none; }
+  #desk .rig > div { flex-wrap: wrap; justify-content: center; gap: 0; }
+  #desk .studio :is(button, a) { padding: 9px 5px; font-size: 11px; }
 }
