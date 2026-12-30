@@ -2,6 +2,7 @@ import { aboutParagraphs, experience, leadership, portfolioProjects, publication
 
 type PageMeta = {
   path: string;
+  clientOnly?: boolean; // Serve a real HTML entry point, but keep browser-only views out of search.
   canonical?: string; // a page whose prerendered HTML is another page's names that page as the one to index
   title: string;
   description: string;
@@ -28,6 +29,12 @@ export const pages: PageMeta[] = [
     path: '/resume',
     title: 'Resume | Clark Peng',
     description: 'Resume of Clark Peng, a computer science student at UCLA and co-founder and CTO of Catapult.',
+  },
+  {
+    path: '/smoke',
+    clientOnly: true,
+    title: 'Smoke | Clark Peng',
+    description: 'An interactive smoke simulation in dark mode.',
   },
 ];
 
@@ -98,7 +105,7 @@ export const renderHead = (path: string, modified: string) => {
   const description = escapeHtml(meta.description);
   const json = JSON.stringify(structuredData(path, modified)).replace(/</g, '\\u003c');
 
-  return `<title>${title}</title>
+  return `<title>${title}</title>${meta.clientOnly ? '\n    <meta name="robots" content="noindex" />' : ''}
     <meta name="description" content="${description}" />
     <link rel="canonical" href="${url}" />
     <meta property="og:type" content="${path === '/' ? 'profile' : 'website'}" />

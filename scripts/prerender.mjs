@@ -1,6 +1,6 @@
 // Writes static HTML for each public route so crawlers that do not run JavaScript see real content.
 import { execSync } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -13,11 +13,26 @@ const modified = execSync('git log -1 --format=%cI -- src public index.html', { 
 // Google reads dateModified as a full ISO 8601 date-time and flags a bare date.
 if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(Z|[+-]\d\d:\d\d)$/.test(modified)) throw new Error(`dateModified is not an ISO 8601 date-time: ${modified}`);
 
-for (const { path } of pages) {
+const pageFile = (path) => (path === '/' ? 'dist/index.html' : `dist${path}.html`);
+for (const { path, clientOnly } of pages) {
   const html = template
     .replace(/<!--seo-->[\s\S]*?<!--\/seo-->/, renderHead(path, modified))
-    .replace('<div id="root"></div>', `<div id="root">${render(path)}</div>`);
-  writeFileSync(path === '/' ? 'dist/index.html' : `dist${path}.html`, html);
+    .replace('<div id="root"></div>', `<div id="root">${clientOnly ? '' : render(path)}</div>`);
+  writeFileSync(pageFile(path), html);
+}
+
+// Client navigation can hide broken direct links. GitHub Pages needs a file for every linked route.
+const site = new URL(urlOf('/'));
+for (const { path } of pages) {
+  const html = readFileSync(pageFile(path), 'utf8');
+  for (const [, href] of html.matchAll(/<a\b[^>]*\bhref="([^"]+)"/gi)) {
+    const link = new URL(href, urlOf(path));
+    if (link.origin !== site.origin) continue;
+    const target = decodeURIComponent(link.pathname);
+    if (![pageFile(target), `dist${target}`].some((file) => statSync(file, { throwIfNoEntry: false })?.isFile())) {
+      throw new Error(`${path} links to ${target}, which has no static file`);
+    }
+  }
 }
 
 // Old addresses: a tiny page that replaces itself with the new one before anything loads. Google reads an instant
@@ -38,7 +53,10 @@ for (const { path, to } of redirects) {
   }
 }
 
-const urls = pages.filter((page) => !page.canonical).map(({ path }) => `  <url><loc>${urlOf(path)}</loc><lastmod>${modified}</lastmod></url>`).join('\n');
+const urls = pages
+  .filter((page) => !page.canonical && !page.clientOnly)
+  .map(({ path }) => `  <url><loc>${urlOf(path)}</loc><lastmod>${modified}</lastmod></url>`)
+  .join('\n');
 writeFileSync('dist/sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`);
 writeFileSync('dist/llms.txt', llmsText());
 rmSync(ssrDir, { recursive: true, force: true });
